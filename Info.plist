@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>MXControl</string>
+<key>CFBundleIconFile</key><string>MX.icns</string>
+<key>CFBundleName</key><string>MX Control</string>
+<key>CFBundleIdentifier</key><string>app.mxcontrol.personal</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.9.3</string>
+<key>CFBundleVersion</key><string>13</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSInputMonitoringUsageDescription</key><string>MX Control обращается к MX Master 4 для чтения заряда, настройки DPI и вибрации.</string>
+</dict></plist>

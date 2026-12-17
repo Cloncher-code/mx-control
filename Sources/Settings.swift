@@ -1,0 +1,169 @@
+import Foundation
+
+enum Action: String, Codable, CaseIterable, Identifiable {
+    case original = "Как в macOS"
+    case back = "Назад"
+    case forward = "Вперёд"
+    case close = "Закрыть вкладку"
+    case newTab = "Новая вкладка"
+    case reopen = "Вернуть вкладку"
+    case copy = "Копировать"
+    case paste = "Вставить"
+    case spotlight = "Spotlight"
+    case overview = "Mission Control"
+    case left = "Рабочий стол слева"
+    case right = "Рабочий стол справа"
+    case appWindows = "Окна приложения"
+    case showDesktop = "Показать рабочий стол"
+    case off = "Отключить"
+    var id: String { rawValue }
+    var usesDesktopShortcut: Bool {
+        [.overview, .left, .right, .appWindows, .showDesktop].contains(self)
+    }
+    var needsKeyboard: Bool { self != .overview && (usesDesktopShortcut || shortcut != nil) }
+    var isNewDesktopAction: Bool { self == .appWindows || self == .showDesktop }
+    enum Modifier { case command, shiftCommand }
+    var shortcut: (UInt16, Modifier)? {
+        switch self {
+        case .original, .off, .overview, .left, .right, .appWindows, .showDesktop: return nil
+        case .back: return (33, .command)
+        case .forward: return (30, .command)
+        case .close: return (13, .command)
+        case .newTab: return (17, .command)
+        case .reopen: return (17, .shiftCommand)
+        case .copy: return (8, .command)
+        case .paste: return (9, .command)
+        case .spotlight: return (49, .command)
+        }
+    }
+}
+
+struct Settings: Codable, Equatable {
+    var holdMilliseconds: Int?
+    var feedbackEnabled: Bool?
+    var restoreDPI: Bool?
+    var patterns: [String: Int]?
+    private var legacyButtons = [Int: Action]()
+    private var extraButtons: [Int: Action]?
+    // The old release can read the entire profile even after a new action is
+    // assigned. It ignores the optional key and leaves those buttons native.
+    var buttons: [Int: Action] {
+        get { legacyButtons.merging(extraButtons ?? [:]) { _, new in new } }
+        set {
+            legacyButtons = newValue.filter { !$0.value.isNewDesktopAction }
+            let extras = newValue.filter { $0.value.isNewDesktopAction }
+            extraButtons = extras.isEmpty ? nil : extras
+        }
+    }
+    func assignedAction(_ control: Int) -> Action { buttons[control] ?? .original }
+
+    mutating func assign(_ action: Action, to control: Int) {
+        // Selecting the native action is equivalent to having no override.
+        buttons[control] = action == .original ? nil : action
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case holdMilliseconds, feedbackEnabled, restoreDPI, patterns
+        case legacyButtons = "buttons"
+        case extraButtons = "desktopActionExtras"
+        case reverseY, reverseX, buzzSide, buzzMiddle, buzzX, buzzY, buzzConnect
+        case wave, targetDPI, speedY, speedX
+    }
+    var reverseY = false
+    var reverseX = false
+    var buzzSide = false
+    var buzzMiddle = false
+    var buzzX = false
+    var buzzY = false
+    var buzzConnect = false
+    var wave: UInt8 = 3
+    var targetDPI: Int?
+    var speedY = 1.0
+    var speedX = 1.0
+    func factor(horizontal: Bool) -> Double {
+        let value = horizontal ? speedX : speedY
+        return ScrollSpeed.normalized(value) * ((horizontal ? reverseX : reverseY) ? -1 : 1)
+    }
+    func action(_ button: Int) -> Action {
+        guard (2...6).contains(button) else { return .original }
+        return extraButtons?[button] ?? legacyButtons[button] ?? .original
+    }
+    static let key = "settings.v1"
+    static func load() -> Self {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let saved = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        return saved
+    }
+    func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
+}
+
+struct Steps {
+    var residue = 0.0
+    mutating func convert(_ value: Int64, factor: Double) -> Int64 {
+        if factor == 0 { residue = 0; return 0 }
+        let amount = Double(value) * factor
+        guard amount.isFinite else { residue = 0; return value }
+        if amount * residue < 0 { residue = 0 }
+        let total = amount + residue
+        let result = (total + (total < 0 ? -1 : 1) * 1e-9).rounded(.towardZero)
+        guard let converted = Int64(exactly: result) else {
+            residue = 0
+            return result > 0 ? .max : .min
+        }
+        residue = total - result
+        return converted
+    }
+}
+
+enum Feedback: String, CaseIterable {
+    case left = "Левый клик", right = "Правый клик", back = "Назад", forward = "Вперёд"
+    case middle = "Нажатие колеса", vertical = "Вертикальная прокрутка", horizontal = "Боковая прокрутка"
+    case app = "Смена приложения", space = "Смена рабочего стола", dpi = "Применение DPI", connected = "Подключение и пробуждение"
+    case hold = "Удержание", gesture = "Кнопка жестов", panel = "Панель большого пальца", mode = "Режим колеса"
+    static let special: [Int:Feedback] = [0xc3:.gesture,0xc4:.mode,0x1a0:.panel]
+    static let clicks: [Int: Feedback] = [0:.left, 1:.right, 2:.middle, 3:.back, 4:.forward]
+    static let waves: [UInt8: String] = [0:"Резкий переход",1:"Мягкий переход",2:"Чёткий",3:"Мягкий",4:"Лёгкий",5:"Двойной",6:"Тревога",7:"Готово",8:"Прямоугольник",9:"Волна",10:"Фейерверк",11:"Импульсы",12:"Стук",13:"Мелодия",14:"Звонок",27:"Шёпот"]
+    static func supported(_ bytes: [UInt8]) -> [UInt8] {
+        guard bytes.count >= 8 else { return [] }
+        let mask = bytes[4...7].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        return (UInt8(0)...31).filter { (mask & (1 << $0)) != 0 }
+    }
+}
+
+extension Settings {
+    // Keep the stored identity even if the device is absent or supplies a different mask.
+    func waveID(_ event: Feedback) -> Int {
+        if let n = patterns?[event.rawValue] { return n }
+        let enabled: Bool
+        switch event {
+        case .back, .forward: enabled = buzzSide
+        case .middle: enabled = buzzMiddle
+        case .vertical: enabled = buzzY
+        case .horizontal: enabled = buzzX
+        case .connected: enabled = buzzConnect
+        default: enabled = false
+        }
+        return enabled ? Int(wave) : -1
+    }
+    func waveFor(_ event: Feedback) -> UInt8? {
+        let id = waveID(event)
+        return (0...31).contains(id) ? UInt8(id) : nil
+    }
+    mutating func setWave(_ value: Int, for event: Feedback) {
+        if patterns == nil { patterns = [:] }
+        patterns?[event.rawValue] = value
+    }
+    var needsFeedback: Bool {
+        feedbackEnabled != false && (Array(Feedback.clicks.values) + [.vertical,.horizontal,.hold]).contains { waveFor($0) != nil }
+    }
+    var specialKeys: Set<Int> {
+        Set(Feedback.special.keys.filter { (buttons[$0] ?? .original) != .original })
+    }
+    var hasStandardRemaps: Bool { buttons.contains { (2...6).contains($0.key) && $0.value != .original } }
+    var hasScrollAdjustments: Bool { reverseX || reverseY || speedX != 1 || speedY != 1 }
+    var modifiesInput: Bool { hasStandardRemaps || hasScrollAdjustments }
+    var restorationDPI: Int? {
+        guard restoreDPI != false, let targetDPI, DPI.valid(targetDPI) else { return nil }
+        return targetDPI
+    }
+}
