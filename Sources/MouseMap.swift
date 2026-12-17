@@ -1,20 +1,27 @@
 import SwiftUI
+import ImageIO
 
 extension Part {
-    // Coordinates in the original 600 × 518 schematic below.
+    // The image takes 408 × 408 points, with its top-left at (110, 52).
+    // First pair: measured control position in the 1254 × 1254 render.
+    // Second pair: caption position in the enclosing 600 × 518 preview.
     var points: (CGFloat,CGFloat,CGFloat,CGFloat) {
+        let coords: (CGFloat,CGFloat,CGFloat,CGFloat)
         switch self {
-        case .left: return (296,118,104,72)
-        case .right: return (371,111,486,51)
-        case .main: return (351,147,505,140)
-        case .mode: return (375,225,506,222)
-        case .thumb: return (308,263,508,309)
-        case .gesture: return (268,212,100,160)
-        case .forward: return (279,254,99,235)
-        case .back: return (288,295,98,310)
-        case .panel: return (236,349,127,439)
+        case .left:    coords = (441, 320, 104, 83)
+        case .right:   coords = (747, 250, 486, 66)
+        case .main:    coords = (621, 238, 505, 157)
+        case .mode:    coords = (759, 448, 506, 225)
+        case .thumb:   coords = (593, 619, 508, 319)
+        case .gesture: coords = (401, 489, 100, 177)
+        case .forward: coords = (469, 602,  99, 254)
+        case .back:    coords = (540, 720,  99, 332)
+        case .panel:   coords = (365, 838, 127, 443)
         default: return (0,0,0,0)
         }
+        let (x,y,lx,ly) = coords
+        let scale = MouseArtwork.side / 1254
+        return (MouseArtwork.origin.x + x * scale, MouseArtwork.origin.y + y * scale, lx, ly)
     }
 }
 
@@ -22,10 +29,20 @@ struct MouseMap: View {
     @Binding var part: Part
     let finish: Finish
     let settings: Settings
+    @StateObject private var artwork = MouseArtwork()
     var body: some View {
         ZStack {
-            MouseSchematic(light: finish == .white).frame(width:600,height:518)
-                .shadow(color:.black.opacity(0.23),radius:13,y:14).accessibilityHidden(true)
+            if let image = artwork.image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .colorMultiply(finish == .white ? .white : Color(red: 0.53, green: 0.58, blue: 0.62))
+                    .frame(width: MouseArtwork.side, height: MouseArtwork.side)
+                    .shadow(color: .black.opacity(0.29), radius: 11, y: 10)
+                    .position(x: MouseArtwork.origin.x + MouseArtwork.side / 2,
+                              y: MouseArtwork.origin.y + MouseArtwork.side / 2)
+                    .accessibilityHidden(true)
+            }
             ForEach(Part.allCases.filter { $0 != .sensor && $0 != .pad },id:\.self) { item in
                 let (x,y,lx,ly) = item.points
                 let label = item.mapTitle(settings)
@@ -57,52 +74,19 @@ struct MouseMap: View {
 }
 
 
-private struct MouseSchematic: View {
-    let light: Bool
+private final class MouseArtwork: ObservableObject {
+    static let side: CGFloat = 408
+    static let origin = CGPoint(x: 110, y: 52)
+    let image: NSImage?
 
-    var body: some View {
-        Canvas { context, _ in
-            let shell = light ? Color(red: 0.88, green: 0.89, blue: 0.91)
-                              : Color(red: 0.25, green: 0.28, blue: 0.32)
-            let trim = light ? Color(red: 0.68, green: 0.72, blue: 0.77)
-                              : Color(red: 0.13, green: 0.17, blue: 0.22)
-            let line = light ? Color(red: 0.42, green: 0.47, blue: 0.54)
-                              : Color(red: 0.48, green: 0.55, blue: 0.63)
-            let outline = Path { p in
-                p.move(to: CGPoint(x: 339, y: 58))
-                p.addCurve(to: CGPoint(x: 422, y: 153), control1: CGPoint(x: 394, y: 55), control2: CGPoint(x: 417, y: 86))
-                p.addCurve(to: CGPoint(x: 411, y: 390), control1: CGPoint(x: 434, y: 236), control2: CGPoint(x: 440, y: 323))
-                p.addCurve(to: CGPoint(x: 267, y: 426), control1: CGPoint(x: 385, y: 438), control2: CGPoint(x: 325, y: 452))
-                p.addCurve(to: CGPoint(x: 210, y: 326), control1: CGPoint(x: 222, y: 407), control2: CGPoint(x: 183, y: 369))
-                p.addCurve(to: CGPoint(x: 245, y: 217), control1: CGPoint(x: 231, y: 290), control2: CGPoint(x: 245, y: 249))
-                p.addCurve(to: CGPoint(x: 339, y: 58), control1: CGPoint(x: 244, y: 145), control2: CGPoint(x: 252, y: 64))
-                p.closeSubpath()
-            }
-            context.fill(outline, with: .linearGradient(Gradient(colors: [shell, trim]), startPoint: CGPoint(x: 322, y: 92), endPoint: CGPoint(x: 354, y: 460)))
-            context.stroke(outline, with: .color(line), lineWidth: 2)
-            let seams = Path { p in
-                p.move(to: CGPoint(x: 350, y: 60))
-                p.addLine(to: CGPoint(x: 351, y: 123))
-                p.move(to: CGPoint(x: 248, y: 185))
-                p.addQuadCurve(to: CGPoint(x: 425, y: 176), control: CGPoint(x: 327, y: 204))
-                p.move(to: CGPoint(x: 244, y: 318))
-                p.addQuadCurve(to: CGPoint(x: 253, y: 402), control: CGPoint(x: 215, y: 348))
-            }
-            context.stroke(seams, with: .color(line), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            let controls = [
-                CGRect(x: 339, y: 123, width: 24, height: 48),
-                CGRect(x: 363, y: 214, width: 24, height: 22),
-                CGRect(x: 297, y: 240, width: 23, height: 46),
-                CGRect(x: 258, y: 202, width: 20, height: 20),
-                CGRect(x: 269, y: 242, width: 20, height: 24),
-                CGRect(x: 278, y: 283, width: 20, height: 24),
-                CGRect(x: 220, y: 329, width: 32, height: 40)
-            ]
-            for rect in controls {
-                let key = Path(roundedRect: rect, cornerRadius: 8)
-                context.fill(key, with: .color(trim))
-                context.stroke(key, with: .color(line), lineWidth: 1.5)
-            }
-        }
+    init() {
+        // Decode to Retina preview size and keep it only with this view.
+        guard let url = Bundle.main.url(forResource: "MouseRender", withExtension: "png"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 816
+              ] as CFDictionary) else { image = nil; return }
+        image = NSImage(cgImage: cgImage, size: NSSize(width: Self.side, height: Self.side))
     }
 }
