@@ -1,4 +1,4 @@
-"""A source-level guard for the single reset entry point; no UI automation required."""
+"""Source-level checks of the settings menu; no UI automation required."""
 from pathlib import Path
 import re
 import unittest
@@ -16,6 +16,19 @@ class InterfacePolicy(unittest.TestCase):
                          {"App.swift": ["Сбросить", "Сбросить все настройки…"]})
         dashboard = (ROOT / "Sources/App.swift").read_text()
         self.assertIn('set:{ m.settings.assign($0, to: id) }', dashboard)
+
+
+    def test_project_link_in_settings_without_device_dependency(self):
+        dashboard = (ROOT / "Sources/App.swift").read_text()
+        menu = dashboard.split("    private var appOptions: some View {", 1)[1]
+        menu = menu.split("    private func presentPermissions()", 1)[0]
+        self.assertIn('if let projectURL = URL(string: "https://github.com/Cloncher-code/mx-control")', menu)
+        self.assertIn('Button { openURL(projectURL) } label:', menu)
+        self.assertIn('Label("Проект на GitHub"', menu)
+        link = menu.split('if let projectURL', 1)[1].split('            Divider()', 1)[0]
+        self.assertNotIn('.disabled(', link)
+        self.assertNotIn('m.mouse', link)
+        self.assertEqual(dashboard.count('https://github.com/Cloncher-code/mx-control'), 1)
 
 
 if __name__ == "__main__":

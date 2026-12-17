@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Dashboard: View {
     @ObservedObject var m: Controller
+    @Environment(\.openURL) private var openURL
     @State private var permissionsOpen = false
     @State private var confirmReset = false
     let permissionAssistant: PermissionAssistant
@@ -105,6 +106,11 @@ struct Dashboard: View {
             Picker("Цвет мыши", selection: Binding(get: { m.finish }, set: m.chooseFinish)) {
                 ForEach(Finish.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.disabled(m.mouse == nil)
+            if let projectURL = URL(string: "https://github.com/Cloncher-code/mx-control") {
+                Button { openURL(projectURL) } label: {
+                    Label("Проект на GitHub", systemImage: "arrow.up.right.square")
+                }
+            }
             Divider()
             Button("Сбросить все настройки…", role: .destructive) { confirmReset = true }
                 .disabled(m.busy)
