@@ -1,15 +1,20 @@
 import AppKit
 
 final class Input {
-    private var holds = [CGMouseButton.RawValue:DispatchWorkItem]()
+    private struct PendingHold {
+        let origin: HoldMotion
+        let task: DispatchWorkItem
+    }
+    private var holds = [CGMouseButton.RawValue: PendingHold]()
     private func cancelHolds() {
-        holds.values.forEach { $0.cancel() }
+        holds.values.forEach { $0.task.cancel() }
         holds.removeAll()
     }
     var settings = Settings() {
         didSet { if settings != oldValue { steps = [:]; cancelHolds() } }
     }
     var senders = Set<UInt64>()
+    var firmwareButtons = Set<Int>()
     var buzz: ((Feedback) -> Void)?
     private var steps = [UInt32: Steps]()
     var desktop = DesktopShortcuts()
@@ -91,7 +96,8 @@ final class Input {
         let kindsAndTypes: [(InputDemand.Kind, CGEventType)] = [
             (.leftDown, .leftMouseDown), (.leftUp, .leftMouseUp), (.rightDown, .rightMouseDown),
             (.rightUp, .rightMouseUp), (.otherDown, .otherMouseDown), (.otherUp, .otherMouseUp),
-            (.otherDrag, .otherMouseDragged), (.scroll, .scrollWheel)
+            (.otherDrag, .otherMouseDragged), (.scroll, .scrollWheel),
+            (.leftDrag, .leftMouseDragged), (.rightDrag, .rightMouseDragged)
         ]
         let mask = kindsAndTypes.reduce(CGEventMask(0)) { collected, pair in
             kinds.contains(pair.0) ? collected | (1 << pair.1.rawValue) : collected
@@ -129,25 +135,33 @@ final class Input {
             // A release can lose its HID payload. Cancel a pending hold rather
             // than generating a phantom vibration; never consume this event.
             if (id == nil || id == 0) && (type == .leftMouseUp || type == .rightMouseUp) {
-                holds.removeValue(forKey: type == .leftMouseUp ? 0 : 1)?.cancel()
+                holds.removeValue(forKey: type == .leftMouseUp ? 0 : 1)?.task.cancel()
             }
             return false
         }
         if type == .leftMouseUp || type == .rightMouseUp {
-            holds.removeValue(forKey:type == .leftMouseUp ? 0 : 1)?.cancel()
+            holds.removeValue(forKey:type == .leftMouseUp ? 0 : 1)?.task.cancel()
+            return false
+        }
+        if type == .leftMouseDragged || type == .rightMouseDragged {
+            let key: UInt32 = type == .leftMouseDragged ? 0 : 1
+            if let hold = holds[key], hold.origin.isDrag(x: Double(event.location.x), y: Double(event.location.y)) {
+                holds.removeValue(forKey: key)?.task.cancel()
+            }
             return false
         }
         if type == .leftMouseDown || type == .rightMouseDown {
             let eventType: Feedback = type == .leftMouseDown ? .left : .right
             if coverage.contains(type == .leftMouseDown ? .leftUp : .rightUp) {
                 let key: UInt32 = type == .leftMouseDown ? 0 : 1
-                holds[key]?.cancel()
+                holds[key]?.task.cancel()
                 let work = DispatchWorkItem { [weak self] in
                     self?.holds[key] = nil
                     self?.buzz?(.hold)
                 }
-                holds[key] = work
-                DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(settings.holdMilliseconds ?? 200),execute:work)
+                let origin = HoldMotion(x: Double(event.location.x), y: Double(event.location.y))
+                holds[key] = PendingHold(origin: origin, task: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settings.holdDelay), execute: work)
             }
             if settings.waveFor(eventType) != nil { buzz?(eventType) }
             return false
@@ -181,6 +195,7 @@ final class Input {
         let phase: ClickCapture.Phase
         switch type {
         case .otherMouseDown:
+            if firmwareButtons.contains(button) { return false }
             phase = .down
             if let feedback = Feedback.clicks[button], settings.waveFor(feedback) != nil { buzz?(feedback) }
         case .otherMouseUp: phase = .up
@@ -190,7 +205,9 @@ final class Input {
         // Work on a value copy; no exclusive access to a stored property may
         // overlap a method which can touch the input adapter.
         var router = clicks
-        let swallow = router.handle(button, phase: phase, passive: passive, action: settings.action(button), perform: send)
+        let swallow = router.handle(button, phase: phase, passive: passive, action: settings.action(button), perform: { action in
+            action == .customShortcut ? sendCustom(button) : send(action)
+        })
         clicks = router
         if !router.hasSuppression && deferredDemand != nil {
             DispatchQueue.main.async { [weak self] in
@@ -202,7 +219,7 @@ final class Input {
     }
 
     @discardableResult func send(_ action: Action) -> Bool {
-        guard action != .original else { return false }
+        guard action != .original, action != .customShortcut else { return false }
         if action == .overview {
             // Launch Services work must not hold up the event tap. Failure is
             // the only case in which we should also try the configured hotkey.
@@ -210,20 +227,10 @@ final class Input {
             return true
         }
         if action.usesDesktopShortcut { return sendDesktop(action) }
-        if let (code, modifier) = action.shortcut {
-            guard CGPreflightPostEventAccess(), let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return false }
-            let flags: CGEventFlags
-            switch modifier {
-            case .command: flags = .maskCommand
-            case .shiftCommand: flags = [.maskCommand, .maskShift]
-            }
-            down.flags = flags
-            up.flags = flags
-            down.post(tap: .cgSessionEventTap)
-            up.post(tap: .cgSessionEventTap)
+        if let key = action.keyboardKey {
+            return postChord { DesktopShortcuts.strokes(key, held: $0) }
         }
-        return true
+        return action == .off
     }
 
     private func openOverview() {
@@ -237,21 +244,31 @@ final class Input {
         }
     }
 
+    @discardableResult func sendCustom(_ control: Int) -> Bool {
+        guard let shortcut = settings.customShortcut(for: control) else { return false }
+        return postChord { shortcut.strokes(held: $0) }
+    }
+
     private func sendDesktop(_ action: Action) -> Bool {
+        guard desktop.key(action) != nil else {
+            problem?("Проверьте сочетание «\(action.rawValue)» в настройках клавиатуры macOS, раздел Mission Control.")
+            return false
+        }
+        return postChord { desktop.strokes(action, held: $0) }
+    }
+
+    private func postChord(_ build: (KeyFlags) -> [DesktopShortcuts.Stroke]) -> Bool {
         func fail(_ message: String) -> Bool {
             DispatchQueue.main.async { [weak self] in self?.problem?(message) }
             return false
-        }
-        guard desktop.key(action) != nil else {
-            return fail("Проверьте сочетание «\(action.rawValue)» в настройках клавиатуры macOS, раздел Mission Control.")
         }
         guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .hidSystemState) else {
             return fail("Проверьте разрешение на отправку сочетаний клавиш.")
         }
         source.localEventsSuppressionInterval = 0
         let held = KeyFlags(rawValue: CGEventSource.flagsState(.combinedSessionState).rawValue)
-        let plan = desktop.strokes(action, held: held)
-        guard !plan.isEmpty else { return fail("Отпустите клавиши-модификаторы и повторите жест.") }
+        let plan = build(held)
+        guard !plan.isEmpty else { return fail("Отпустите клавиши-модификаторы и повторите действие.") }
         // Prepare the full chord first: if allocating any event fails, no
         // modifier will have been pressed.
         var events = [CGEvent]()

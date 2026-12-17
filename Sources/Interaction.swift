@@ -25,6 +25,37 @@ struct WaveMenu {
     }
 }
 
+// Per-event presets select supported firmware waveforms, not the mouse-wide gain.
+enum ClickLevel: Int, Codable, CaseIterable {
+    case off, light, medium, firm, other
+    var title: String {
+        switch self {
+        case .off: return "Выкл."
+        case .light: return "Слабая"
+        case .medium: return "Средняя"
+        case .firm: return "Сильная"
+        case .other: return "Другой"
+        }
+    }
+    private var profiles: [UInt8] {
+        switch self {
+        case .off, .other: return []
+        case .light: return [4, 27, 1]
+        case .medium: return [3]
+        case .firm: return [2, 0]
+        }
+    }
+    var preferred: UInt8? { profiles.first }
+    func wave(supported: [UInt8]?) -> UInt8? {
+        profiles.first { supported?.contains($0) ?? true }
+    }
+    static func matching(_ wave: Int) -> ClickLevel? {
+        if wave == -1 { return .off }
+        guard let id = UInt8(exactly: wave) else { return nil }
+        return allCases.first { $0.profiles.contains(id) }
+    }
+}
+
 enum Part: String, CaseIterable {
     case main = "Основное колесо", thumb = "Боковое колесо", forward = "Вперёд", back = "Назад"
     case gesture = "Кнопка жестов", panel = "Панель большого пальца", mode = "Режим колеса"
@@ -52,6 +83,7 @@ enum Part: String, CaseIterable {
         default: key = cid
         }
         if let key, let action = settings.buttons[key], action != .original {
+            if let shortcut = settings.customShortcut(for: key) { return shortcut.caption }
             return action == .off ? "Отключено" : action.rawValue
         }
         switch self {
@@ -97,7 +129,7 @@ struct PulseGate {
 
     mutating func begin(at now: TimeInterval, event: Feedback, blocked: Bool) -> Bool {
         guard !blocked, !inFlight, now >= retryAt else { return false }
-        let tactile = event == .left || event == .right || event == .hold
+        let tactile = event == .left || event == .right || event == .hold || event == .missionSwipe
         guard tactile || now >= nextPulse else { return false }
         inFlight = true
         nextPulse = now + Self.interval
@@ -113,6 +145,15 @@ struct PulseGate {
 
 // The event tap filters origin before calling this. The same reducer is
 // exercised with a fake dispatcher on Linux; unused buttons pass through.
+struct HoldMotion {
+    var x: Double
+    var y: Double
+    func isDrag(x nextX: Double, y nextY: Double) -> Bool {
+        let dx = x - nextX, dy = y - nextY
+        return dx * dx + dy * dy >= 36
+    }
+}
+
 struct ClickCapture {
     enum Phase { case down, up, drag }
     private var suppressed = Set<Int>()

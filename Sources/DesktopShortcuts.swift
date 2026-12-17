@@ -63,13 +63,17 @@ struct DesktopShortcuts: Equatable {
         keys = result
     }
 
-    private static let functionKeys: Set<UInt16> =
+    static let functionKeys: Set<UInt16> =
         [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
     private static let modifiers: [(UInt16, KeyFlags)] =
         [(59, .control), (58, .option), (56, .shift), (55, .command)]
 
     func strokes(_ action: Action, held: KeyFlags) -> [Stroke] {
         guard let key = keys[action] else { return [] }
+        return Self.strokes(key, held: held)
+    }
+
+    static func strokes(_ key: Key, held: KeyFlags) -> [Stroke] {
         let physical = held.intersection([.control, .option, .shift, .command, .fn])
         // Don't release a physical key or send a different command under an
         // unrelated modifier the user is holding.
@@ -91,5 +95,30 @@ struct DesktopShortcuts: Equatable {
             result.append(Stroke(code: code, down: false, flags: flags))
         }
         return result
+    }
+}
+
+struct CustomShortcut: Codable, Equatable {
+    let code: UInt16
+    let modifiers: UInt64
+    let label: String
+    static let supported: KeyFlags = [.control, .option, .shift, .command]
+
+    var isValid: Bool {
+        let flags = KeyFlags(rawValue: modifiers)
+        return code < 128 && !(54...63).contains(code) && flags.isSubset(of: Self.supported)
+            && (!flags.intersection([.control, .option, .command]).isEmpty || DesktopShortcuts.functionKeys.contains(code))
+            && !label.isEmpty && label.count <= 12 && label.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+    }
+
+    var caption: String {
+        let bits = KeyFlags(rawValue: modifiers)
+        return [(KeyFlags.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
+            .filter { bits.contains($0.0) }.map { $0.1 }.joined() + label
+    }
+
+    func strokes(held: KeyFlags) -> [DesktopShortcuts.Stroke] {
+        guard isValid else { return [] }
+        return DesktopShortcuts.strokes(.init(code: code, flags: KeyFlags(rawValue: modifiers)), held: held)
     }
 }

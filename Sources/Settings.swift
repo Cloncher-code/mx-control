@@ -15,17 +15,23 @@ enum Action: String, Codable, CaseIterable, Identifiable {
     case right = "Рабочий стол справа"
     case appWindows = "Окна приложения"
     case showDesktop = "Показать рабочий стол"
+    case customShortcut = "Своё сочетание"
     case off = "Отключить"
     var id: String { rawValue }
     var usesDesktopShortcut: Bool {
         [.overview, .left, .right, .appWindows, .showDesktop].contains(self)
     }
-    var needsKeyboard: Bool { self != .overview && (usesDesktopShortcut || shortcut != nil) }
-    var isNewDesktopAction: Bool { self == .appWindows || self == .showDesktop }
+    var needsKeyboard: Bool { self != .overview && (usesDesktopShortcut || shortcut != nil || self == .customShortcut) }
+    var isNewDesktopAction: Bool { self == .appWindows || self == .showDesktop || self == .customShortcut }
     enum Modifier { case command, shiftCommand }
+
+    var keyboardKey: DesktopShortcuts.Key? {
+        guard let (code, modifier) = shortcut else { return nil }
+        return DesktopShortcuts.Key(code: code, flags: modifier == .command ? .command : [.command, .shift])
+    }
     var shortcut: (UInt16, Modifier)? {
         switch self {
-        case .original, .off, .overview, .left, .right, .appWindows, .showDesktop: return nil
+        case .original, .off, .customShortcut, .overview, .left, .right, .appWindows, .showDesktop: return nil
         case .back: return (33, .command)
         case .forward: return (30, .command)
         case .close: return (13, .command)
@@ -45,6 +51,21 @@ struct Settings: Codable, Equatable {
     var patterns: [String: Int]?
     private var legacyButtons = [Int: Action]()
     private var extraButtons: [Int: Action]?
+    private var customShortcuts: [Int: CustomShortcut]?
+    private var clickLevels: [String: ClickLevel]?
+    private var otherClickWaves: [String: Int]?
+    private var otherClickSelected: Set<String>?
+    var invertedGestures: Bool?
+    var holdDelay: Int { min(1000, max(50, holdMilliseconds ?? 200)) }
+
+    func swipeDestination(_ direction: Action) -> Action {
+        guard invertedGestures == true else { return direction }
+        switch direction {
+        case .left: return .right
+        case .right: return .left
+        default: return direction
+        }
+    }
     // The old release can read the entire profile even after a new action is
     // assigned. It ignores the optional key and leaves those buttons native.
     var buttons: [Int: Action] {
@@ -62,8 +83,65 @@ struct Settings: Codable, Equatable {
         buttons[control] = action == .original ? nil : action
     }
 
+    func customShortcut(for control: Int) -> CustomShortcut? {
+        guard assignedAction(control) == .customShortcut,
+              let value = customShortcuts?[control], value.isValid else { return nil }
+        return value
+    }
+
+    mutating func setCustomShortcut(_ shortcut: CustomShortcut, for control: Int) {
+        guard shortcut.isValid, (2...6).contains(control) || Feedback.special[control] != nil else { return }
+        if customShortcuts == nil { customShortcuts = [:] }
+        customShortcuts?[control] = shortcut
+        assign(.customShortcut, to: control)
+    }
+
+    func clickLevel(_ event: Feedback) -> ClickLevel {
+        if otherClickSelected?.contains(event.rawValue) == true { return .other }
+        return clickLevels?[event.rawValue] ?? ClickLevel.matching(waveID(event)) ?? .other
+    }
+
+    mutating func setClickLevel(_ level: ClickLevel, for event: Feedback) {
+        guard event.hasButtonPresets else { return }
+        let current = waveID(event)
+        if clickLevels == nil { clickLevels = [:] }
+        if level == .other {
+            if otherClickSelected == nil { otherClickSelected = [] }
+            otherClickSelected?.insert(event.rawValue)
+            clickLevels?[event.rawValue] = nil
+            setWave(otherClickWaves?[event.rawValue] ?? current, for: event)
+        } else {
+            otherClickSelected?.remove(event.rawValue)
+            clickLevels?[event.rawValue] = level
+            // Previous builds retain a sensible waveform if the user rolls back.
+            setWave(level.preferred.map(Int.init) ?? -1, for: event)
+        }
+    }
+
+    mutating func selectClickWave(_ id: Int, for event: Feedback) {
+        guard event.hasButtonPresets, (0...31).contains(id) else { return }
+        if otherClickWaves == nil { otherClickWaves = [:] }
+        otherClickWaves?[event.rawValue] = id
+        setClickLevel(.other, for: event)
+    }
+
+    func playableWave(_ event: Feedback, supported: [UInt8]?) -> UInt8? {
+        // Explicit legacy waveform choices remain exact. The default may use
+        // another wave within the same level if the preferred one is absent.
+        if event.hasButtonPresets {
+            if let level = clickLevels?[event.rawValue], level != .other {
+                return level.wave(supported: supported)
+            }
+            if patterns?[event.rawValue] == nil, event.defaultButtonWave == 4 {
+                return ClickLevel.light.wave(supported: supported)
+            }
+        }
+        guard let id = waveFor(event), supported?.contains(id) ?? (Feedback.waves[id] != nil) else { return nil }
+        return id
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case holdMilliseconds, feedbackEnabled, restoreDPI, patterns
+        case holdMilliseconds, feedbackEnabled, restoreDPI, patterns, customShortcuts, clickLevels, otherClickWaves, otherClickSelected, invertedGestures
         case legacyButtons = "buttons"
         case extraButtons = "desktopActionExtras"
         case reverseY, reverseX, buzzSide, buzzMiddle, buzzX, buzzY, buzzConnect
@@ -119,8 +197,15 @@ enum Feedback: String, CaseIterable {
     case left = "Левый клик", right = "Правый клик", back = "Назад", forward = "Вперёд"
     case middle = "Нажатие колеса", vertical = "Вертикальная прокрутка", horizontal = "Боковая прокрутка"
     case app = "Смена приложения", space = "Смена рабочего стола", dpi = "Применение DPI", connected = "Подключение и пробуждение"
+    case missionSwipe = "Жесты Mission Control"
     case hold = "Удержание", gesture = "Кнопка жестов", panel = "Панель большого пальца", mode = "Режим колеса"
     static let special: [Int:Feedback] = [0xc3:.gesture,0xc4:.mode,0x1a0:.panel]
+    var hasButtonPresets: Bool {
+        [.left, .right, .middle, .back, .forward, .gesture, .panel, .mode, .missionSwipe].contains(self)
+    }
+    var defaultButtonWave: Int {
+        [.left, .right, .panel, .missionSwipe].contains(self) ? 4 : -1
+    }
     static let clicks: [Int: Feedback] = [0:.left, 1:.right, 2:.middle, 3:.back, 4:.forward]
     static let waves: [UInt8: String] = [0:"Резкий переход",1:"Мягкий переход",2:"Чёткий",3:"Мягкий",4:"Лёгкий",5:"Двойной",6:"Тревога",7:"Готово",8:"Прямоугольник",9:"Волна",10:"Фейерверк",11:"Импульсы",12:"Стук",13:"Мелодия",14:"Звонок",27:"Шёпот"]
     static func supported(_ bytes: [UInt8]) -> [UInt8] {
@@ -141,7 +226,7 @@ extension Settings {
         case .vertical: enabled = buzzY
         case .horizontal: enabled = buzzX
         case .connected: enabled = buzzConnect
-        default: enabled = false
+        default: return event.defaultButtonWave
         }
         return enabled ? Int(wave) : -1
     }

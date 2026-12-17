@@ -4,14 +4,28 @@ import Foundation
 // even if the same set of CIDs will still be diverted.
 struct SpecialPlan: Equatable {
     static let gesture = 0xc3
+    // Route assigned side buttons by their model-specific HID++ controls
+    // when the firmware confirms temporary diversion. The CG path remains
+    // available on devices or host setups that cannot claim these CIDs.
+    static let standardCIDs = [3: 0x0053, 4: 0x0056]
+    static let standardButtons = Dictionary(uniqueKeysWithValues: standardCIDs.map { ($0.value, $0.key) })
+
     var actions = [Int: Action]()
     var wantsXY = false
 
     init() {}
     init(_ settings: Settings, posting: Bool, desktops: Bool) {
         for key in settings.specialKeys {
-            if let action = settings.buttons[key], posting || !action.needsKeyboard {
+            if let action = settings.buttons[key], posting || !action.needsKeyboard,
+               action != .customShortcut || settings.customShortcut(for: key) != nil {
                 actions[key] = action
+            }
+        }
+        for (button, cid) in Self.standardCIDs {
+            let action = settings.action(button)
+            if action != .original, posting || !action.needsKeyboard,
+               action != .customShortcut || settings.customShortcut(for: button) != nil {
+                actions[cid] = action
             }
         }
         wantsXY = actions[Self.gesture] == .overview && posting && desktops
@@ -94,32 +108,92 @@ struct ButtonCapture {
 private struct Gesture {
     let start: TimeInterval
     let threshold: Int
-    private var x = 0, y = 0
-    private var sampleCount = 0
+    private var runX = 0, runY = 0
+    private var reversalX = 0, reversalY = 0
+    private var microX = 0, microY = 0
+    private var displacementX = 0, displacementY = 0
+    private var first = true
     private var moved = false
+    private var lastMotion: TimeInterval?
+    private var firedAt: TimeInterval?
+    static let settling: TimeInterval = 0.105
+    // Give macOS time for a Spaces transition, without queuing a swipe
+    // that may no longer correspond to what the user is doing.
+    private static let cooldown: TimeInterval = 0.34
 
     init(start: TimeInterval, dpi: Int) {
         self.start = start
-        // Approximately 2.5 mm of travel; an independent smaller click deadzone.
         threshold = min(800, max(20, dpi / 10))
     }
 
-    mutating func move(_ dx: Int, _ dy: Int, now: TimeInterval) -> Action? {
-        guard dx != 0 || dy != 0 else { return nil }
-        sampleCount += 1
-        // Some firmware flushes old motion in the first report alongside
-        // button-down. That contact packet must neither fire a shortcut nor
-        // cancel a stationary tap. A later outlier is not a tap.
+    var deadline: TimeInterval? { lastMotion.map { $0 + Self.settling } }
+
+    private mutating func clearStroke() {
+        runX = 0; runY = 0
+        reversalX = 0; reversalY = 0
+        microX = 0; microY = 0
+        lastMotion = nil
+    }
+
+    mutating func move(_ dx: Int, _ dy: Int, now: TimeInterval) {
         let magnitude = max(abs(dx), abs(dy))
-        if sampleCount == 1, now - start < 0.012, magnitude >= threshold { return nil }
-        if sampleCount == 1, magnitude > threshold * 4 {
-            moved = true // don't misinterpret a rejected swipe as a click
-            return nil
+        guard magnitude != 0 else { return }
+        if first {
+            first = false
+            // Some firmware flushes old motion alongside button-down.
+            if now - start < 0.012, magnitude >= threshold { return }
         }
-        x += dx
-        y += dy
-        if max(abs(x), abs(y)) >= max(7, threshold / 3) { moved = true }
-        guard abs(x) >= threshold, abs(x) * 3 >= abs(y) * 4 else { return nil }
+        let bound = 4 * threshold
+        func clamp(_ value: Int) -> Int { min(bound, max(-bound, value)) }
+        if magnitude > bound {
+            clearStroke()
+            moved = true
+            return
+        }
+        displacementX = clamp(displacementX + dx)
+        displacementY = clamp(displacementY + dy)
+        if max(abs(displacementX), abs(displacementY)) >= max(7, threshold / 3) { moved = true }
+
+        // A single tiny sample is usually noise; aligned small samples can
+        // still describe deliberate slow movement.
+        if magnitude < 3 {
+            microX += dx; microY += dy
+            guard max(abs(microX), abs(microY)) >= 5 else { return }
+        } else {
+            microX += dx; microY += dy
+        }
+        let dx = microX, dy = microY
+        microX = 0; microY = 0
+        lastMotion = now
+        if dx == 0 {
+            if reversalX == 0 { runY = clamp(runY + dy) }
+            else { reversalY = clamp(reversalY + dy) }
+            return
+        }
+        if (runX > 0 && dx < 0) || (runX < 0 && dx > 0) {
+            reversalX = clamp(reversalX + dx)
+            reversalY = clamp(reversalY + dy)
+            // Backlash and jitter do not switch direction. A deliberate
+            // reversal starts a fresh segment at the turning point.
+            if abs(reversalX) >= max(7, threshold / 5) {
+                runX = reversalX; runY = reversalY
+                reversalX = 0; reversalY = 0
+            }
+        } else {
+            runX = clamp(runX + reversalX + dx)
+            runY = clamp(runY + reversalY + dy)
+            reversalX = 0; reversalY = 0
+        }
+    }
+
+    mutating func settle(now: TimeInterval, released: Bool = false) -> Action? {
+        guard let deadline, released || now >= deadline else { return nil }
+        defer { clearStroke() }
+        let x = runX + reversalX, y = runY + reversalY
+        guard abs(x) >= threshold, abs(x) * 5 >= abs(y) * 4,
+              firedAt.map({ now - $0 >= Self.cooldown }) ?? true else { return nil }
+        moved = true
+        firedAt = now
         return x < 0 ? .left : .right
     }
     var tap: Action? { moved ? nil : .overview }
@@ -128,10 +202,12 @@ private struct Gesture {
 enum SpecialOutput: Equatable {
     case pressed(Int)
     case perform(Action)
+    case swipe(Action)
+    case custom(Int)
 }
 
 // Consumes packets synchronously on the one device's HID thread. Raw deltas
-// are never dispatched to the main queue. A stroke can emit at most one action.
+// are never dispatched to the main queue. A held button can emit multiple distinct strokes.
 struct SpecialRouter {
     let index: UInt8
     let actions: [Int: Action]
@@ -145,19 +221,24 @@ struct SpecialRouter {
         self.usesXY = usesXY && actions[SpecialPlan.gesture] == .overview
     }
 
+    var deadline: TimeInterval? { gesture?.deadline }
+
+    mutating func flush(now: TimeInterval) -> [SpecialOutput] {
+        guard let direction = gesture?.settle(now: now) else { return [] }
+        return [.swipe(direction)]
+    }
+
     mutating func receive(_ packet: [UInt8], now: TimeInterval, dpi: Int) -> [SpecialOutput] {
         guard HIDRequest.isNotification(packet), packet[2] == index else { return [] }
-        if let begin = gesture?.start, now < begin || now - begin > 5 { gesture = nil }
+        if let begin = gesture?.start, now < begin { gesture = nil }
         if packet[3] == 0x10 {
             guard gesture != nil, previous.contains(SpecialPlan.gesture) else { return [] }
             func signed(_ i: Int) -> Int {
                 Int(Int16(bitPattern: UInt16(packet[i]) << 8 | UInt16(packet[i+1])))
             }
-            if let direction = gesture?.move(signed(4), signed(6), now: now) {
-                gesture = nil // lock direction until release, even at the edge of Spaces
-                return [.perform(direction)]
-            }
-            return []
+            let completed = flush(now: now)
+            gesture?.move(signed(4), signed(6), now: now)
+            return completed
         }
         guard packet[3] == 0 else { return [] }
         var current = Set<Int>()
@@ -167,13 +248,19 @@ struct SpecialRouter {
         }
         var result = [SpecialOutput]()
         if previous.contains(SpecialPlan.gesture), !current.contains(SpecialPlan.gesture) {
-            if let tap = gesture?.tap { result.append(.perform(tap)) }
+            if let direction = gesture?.settle(now: now, released: true) {
+                result.append(.swipe(direction))
+            } else if let tap = gesture?.tap {
+                result.append(.perform(tap))
+            }
             gesture = nil
         }
         for key in current.subtracting(previous).sorted() {
             result.append(.pressed(key))
             if key == SpecialPlan.gesture && usesXY {
                 gesture = Gesture(start: now, dpi: dpi)
+            } else if actions[key] == .customShortcut {
+                result.append(.custom(key))
             } else if let action = actions[key], action != .off {
                 result.append(.perform(action))
             }

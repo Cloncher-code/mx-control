@@ -17,7 +17,8 @@ class InterfacePolicy(unittest.TestCase):
         self.assertEqual({name: rows for name, rows in widgets.items() if rows},
                          {"App.swift": ["Сбросить", "Сбросить все настройки…"]})
         dashboard = (ROOT / "Sources/App.swift").read_text()
-        self.assertIn('set:{ m.settings.assign($0, to: id) }', dashboard)
+        self.assertIn('m.settings.assign(action, to: id)', dashboard)
+        self.assertIn('m.settings.setCustomShortcut(shortcut, for: target.id)', dashboard)
 
 
     def test_project_link_in_settings_without_device_dependency(self):
@@ -33,7 +34,57 @@ class InterfacePolicy(unittest.TestCase):
         self.assertEqual(dashboard.count('https://github.com/Cloncher-code/mx-control'), 1)
 
 
+    def test_trackpad_hint_does_not_claim_hardware_equivalence(self):
+        dashboard = (ROOT / "Sources/App.swift").read_text()
+        self.assertIn('Image(systemName: "info.circle")', dashboard)
+        self.assertIn('.help(detail).accessibilityLabel("В стиле трекпада Mac").accessibilityHint(detail)', dashboard)
+        self.assertIn('ощущение не идентично.', dashboard)
+        self.assertEqual(dashboard.count("trackpadHint"), 2)
+        self.assertNotIn('Button("Проверить")', dashboard)
+
+    def test_action_heading_and_gesture_controls_are_clear(self):
+        dashboard = (ROOT / "Sources/App.swift").read_text()
+        self.assertIn("Text(panelTitle)", dashboard)
+        self.assertNotIn("physicalName", dashboard)
+        self.assertIn('case .left: return "Левый клик"', dashboard)
+        self.assertIn('case .right: return "Правый клик"', dashboard)
+        self.assertIn('Text("Обычное").tag(false)', dashboard)
+        self.assertIn('Text("Обратное").tag(true)', dashboard)
+        self.assertIn('Взмах влево → стол справа', dashboard)
+        self.assertIn('if m.gestureMode != .active', dashboard)
+        self.assertIn('DisclosureGroup("Настройки кнопки"', dashboard)
+
+    def test_primary_wheel_order_and_collapsed_magspeed(self):
+        dashboard = (ROOT / "Sources/App.swift").read_text()
+        block = dashboard.split("private var primaryWheel: some View", 1)[1].split("private func scrollControls", 1)[0]
+        self.assertLess(block.index("scrollControls(horizontal: false)"), block.index("assignmentPicker(2)"))
+        self.assertLess(block.index("assignmentPicker(2)"), block.index("MagSpeedPanel"))
+        self.assertLess(block.index("MagSpeedPanel"), block.index("extendedScroll(horizontal: false)"))
+        self.assertIn("wheelModeExpanded = false", dashboard)
+        self.assertIn("if wheelModeExpanded", block)
+        self.assertIn('DisclosureGroup("Вибрация колеса"', block)
+        self.assertNotIn("arrow.clockwise", (ROOT / "Sources/MagSpeedPanel.swift").read_text())
+        self.assertNotIn("Мышь подтвердила команду вибрации", (ROOT / "Sources/Controller.swift").read_text())
+
+    def test_only_one_accessibility_stop_per_diagram_control(self):
+        diagram = (ROOT / "Sources/MouseMap.swift").read_text()
+        self.assertIn(".accessibilityHidden(true).position(x:x,y:y)", diagram)
+        self.assertIn(".accessibilityAddTraits(chosen ? .isSelected : [])", diagram)
+
     def test_mouse_markers_fit_render_and_do_not_overlap(self):
+        if not (ROOT / "Assets/MouseRender.png").is_file():
+            for name in ("mouse.png", "white.png"):
+                asset = (ROOT / "Assets" / name).read_bytes()
+                self.assertEqual(unpack(">II", asset[16:24]), (2500, 2160))
+                self.assertIn(f"Assets/{name}", (ROOT / "build.sh").read_text())
+            diagram = (ROOT / "Sources/MouseMap.swift").read_text()
+            markers = re.findall(r"case \.(\w+): return \((\d+),(\d+),(\d+),(\d+)\)", diagram)
+            self.assertEqual(len(markers), 9)
+            self.assertEqual(len({(x,y) for _,x,y,_,_ in markers}), 9)
+            self.assertTrue(all(0 < int(x) < 600 and 0 < int(y) < 518 for _,x,y,_,_ in markers))
+            return
+        self.assertFalse((ROOT / "Assets/mouse.png").exists())
+        self.assertFalse((ROOT / "Assets/white.png").exists())
         image = (ROOT / "Assets/MouseRender.png").read_bytes()
         self.assertEqual(image[:8], b"\x89PNG\r\n\x1a\n")
         self.assertEqual(unpack(">II", image[16:24]), (1254, 1254))

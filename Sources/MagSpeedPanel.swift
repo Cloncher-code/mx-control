@@ -3,18 +3,10 @@ import SwiftUI
 struct MagSpeedPanel: View {
     @ObservedObject var model: Controller
     @State private var draft: MagSpeedDraft?
+    @State private var detailsExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Режим колеса MagSpeed").font(.headline)
-                Spacer()
-                Button { model.refreshMagSpeed() } label: {
-                    Image(systemName: "arrow.clockwise").accessibilityLabel("Прочитать режим колеса")
-                }
-                .help("Обновить, если вы нажали физическую кнопку переключения")
-                .disabled(model.busy || model.mouse == nil || !model.monitoring)
-            }
             if model.pendingMagSpeed != nil || model.mouse == nil || !model.monitoring || model.magSpeedError != nil {
                 OfflineMagSpeedPanel(model: model)
             } else if let state = model.magSpeed, let draft {
@@ -37,7 +29,7 @@ struct MagSpeedPanel: View {
         if model.mouse == nil { return "Подключите MX Master 4, чтобы настроить режим." }
         if !model.monitoring { return "Разрешите мониторинг ввода, чтобы прочитать режим колеса." }
         if model.busy { return "Читаю настройки колеса…" }
-        return "Обновите показания, чтобы настроить колесо."
+        return "Настройки колеса пока недоступны."
     }
 
     private func resetDraft(_ state: MagSpeedState?) {
@@ -53,28 +45,36 @@ struct MagSpeedPanel: View {
                 ForEach(MagSpeedMode.allCases.filter { $0 != .automatic || state.thresholdEditable }) {
                     Text($0.title).tag($0)
                 }
+            }.labelsHidden().accessibilityLabel("Режим прокрутки")
+            if snapshot.mode != .freeSpin,
+               snapshot.mode == .automatic || (snapshot.force ?? state.defaultForce) != nil {
+                DisclosureGroup(snapshot.mode == .automatic ? "Порог и сопротивление" : "Сопротивление щелчков",
+                                isExpanded: $detailsExpanded) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        if snapshot.mode == .automatic {
+                            adjustable("Порог переключения", value: Binding(
+                                get: { Double(draft?.threshold ?? snapshot.threshold) },
+                                set: { draft?.threshold = UInt8($0) }
+                            ), in: 1...254, suffix: "")
+                            .help("Меньше порог — легче перейти к свободному вращению.")
+                        }
+                        if let force = snapshot.force ?? state.defaultForce {
+                            adjustable("Сопротивление щелчков", value: Binding(
+                                get: { Double(draft?.force ?? force) },
+                                set: { draft?.force = UInt8($0) }
+                            ), in: 1...100, suffix: "%")
+                        }
+                    }.padding(.top, 6)
+                }
             }
-            if snapshot.mode == .automatic {
-                adjustable("Порог переключения", value: Binding(
-                    get: { Double(draft?.threshold ?? snapshot.threshold) },
-                    set: { draft?.threshold = UInt8($0) }
-                ), in: 1...254, suffix: "")
-                Text("Меньше порог — легче перейти от щелчков к свободному вращению.")
-                    .font(.caption).foregroundStyle(.secondary)
+            if ((try? snapshot.payload(from: state)) ?? [0, 0, 0]) != [0, 0, 0] {
+                HStack {
+                    Button("Отменить") { resetDraft(state) }
+                    Spacer()
+                    Button("Применить") { model.applyMagSpeed(snapshot, expected: state) }
+                        .buttonStyle(.borderedProminent)
+                }
             }
-            if snapshot.mode != .freeSpin, let force = snapshot.force ?? state.defaultForce {
-                adjustable("Сопротивление щелчков", value: Binding(
-                    get: { Double(draft?.force ?? force) },
-                    set: { draft?.force = UInt8($0) }
-                ), in: 1...100, suffix: "%")
-            }
-            HStack {
-                Button("Отменить") { resetDraft(state) }
-                Spacer()
-                Button("Применить") { model.applyMagSpeed(snapshot, expected: state) }
-                    .buttonStyle(.borderedProminent)
-            }
-            .disabled(((try? snapshot.payload(from: state)) ?? [0, 0, 0]) == [0, 0, 0])
         }
     }
 
@@ -140,6 +140,9 @@ private struct OfflineMagSpeedPanel: View {
             }
             if let failure = model.magSpeedSyncError ?? model.magSpeedError {
                 Text(failure).font(.caption).foregroundStyle(.secondary)
+                if model.pendingMagSpeed == nil, model.mouse != nil, model.monitoring {
+                    Button("Повторить чтение") { model.refreshMagSpeed() }
+                }
             }
             HStack {
                 if model.pendingMagSpeed != nil {

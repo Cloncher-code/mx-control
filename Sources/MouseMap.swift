@@ -59,7 +59,7 @@ struct MouseMap: View {
                         .overlay(Circle().stroke(.black.opacity(0.44),lineWidth:1))
                         .background(Circle().fill(chosen ? Color.mint.opacity(0.32) : .clear).frame(width:20,height:20))
                         .frame(width:28,height:32).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(hint).accessibilityLabel(hint).position(x:x,y:y)
+                }.buttonStyle(.plain).help(hint).accessibilityHidden(true).position(x:x,y:y)
                 Button { part = item } label: {
                     Text(label).font(.system(size:13,weight:.medium))
                         .lineLimit(1).minimumScaleFactor(0.80)
@@ -67,7 +67,8 @@ struct MouseMap: View {
                         .foregroundStyle(chosen ? Color.black : Color.primary)
                         .background(chosen ? Color.mint : Color(nsColor:.controlBackgroundColor), in: Capsule())
                         .shadow(color:.black.opacity(0.12),radius:3,y:2)
-                }.buttonStyle(.plain).frame(width:182).help(hint).accessibilityLabel(hint).position(x:lx,y:ly)
+                }.buttonStyle(.plain).frame(width:182).help(hint).accessibilityLabel(hint)
+                    .accessibilityAddTraits(chosen ? .isSelected : []).position(x:lx,y:ly)
             }
         }.frame(width:600,height:518)
     }

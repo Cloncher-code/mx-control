@@ -16,6 +16,7 @@ final class Special {
     private let calibration = NSLock()
     private var dpi = 1000
     var output: ((SpecialOutput) -> Void)?
+    var standardCapture: ((Set<Int>) -> Void)?
     var mode: ((GestureMode) -> Void)?
     var error: ((String) -> Void)?
 
@@ -52,6 +53,7 @@ final class Special {
         signal?.cancel()
         thread = nil
         signal = nil
+        standardCapture?([])
         let overview = wanted.actions[SpecialPlan.gesture] == .overview
         mode?(mouse != nil && overview ? .connecting : .inactive)
         guard let mouse, !wanted.actions.isEmpty else { return }
@@ -69,6 +71,7 @@ final class Special {
                         owner.thread = nil
                         owner.signal = nil
                         owner.retry.failed(at: ProcessInfo.processInfo.systemUptime)
+                        owner.standardCapture?([])
                         if overview { owner.mode?(.unavailable) }
                         owner.error?(error.localizedDescription)
                         owner.reschedule?()
@@ -119,7 +122,13 @@ final class Special {
             }
         }
         guard !stop.isCancelled else { return }
+        // An unsupported standard CID is not itself a device failure.
+        // Leave those buttons in CoreGraphics rather than retrying forever.
+        let fallbackOnly = wanted.actions.keys.allSatisfy { SpecialPlan.standardButtons[$0] != nil }
+        if active.isEmpty && fallbackOnly { return }
         guard !active.isEmpty else { throw LinkError.unsupported }
+        let standard = Set(active.keys.compactMap { SpecialPlan.standardButtons[$0] })
+        emit(revision) { $0.standardCapture?(standard) }
         if active.count < wanted.actions.count {
             emit(revision) { $0.partialFailure = true }
         }
@@ -128,14 +137,45 @@ final class Special {
             emit(revision) { $0.mode?(state) }
         }
         var router = SpecialRouter(index: index, actions: active, usesXY: raw)
-        link.onPacket = { [weak self] packet in
-            guard let self, !Thread.current.isCancelled else { return }
-            let dpi = self.calibration.withLock { self.dpi }
-            let changes = router.receive(packet, now: ProcessInfo.processInfo.systemUptime, dpi: dpi)
-            guard !changes.isEmpty else { return }
-            self.emit(revision) { owner in
+        let loop = CFRunLoopGetCurrent()
+        var settlingTimer: CFRunLoopTimer?
+        defer {
+            if let settlingTimer { CFRunLoopTimerInvalidate(settlingTimer) }
+            settlingTimer = nil
+        }
+
+        func emitChanges(_ changes: [SpecialOutput]) {
+            guard !changes.isEmpty, !stop.isCancelled else { return }
+            emit(revision) { owner in
                 for event in changes { owner.output?(event) }
             }
+        }
+
+        func armSettlingTimer() {
+            if router.deadline == nil {
+                if let settlingTimer { CFRunLoopTimerInvalidate(settlingTimer) }
+                settlingTimer = nil
+                return
+            }
+            guard settlingTimer == nil, !stop.isCancelled, let deadline = router.deadline else { return }
+            // One nonrepeating timer on the HID thread. New packets update
+            // the reducer's deadline, not the timer, until it next fires.
+            let delay = max(0.001, deadline - ProcessInfo.processInfo.systemUptime)
+            settlingTimer = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + delay,
+                                                            0, 0, 0) { _ in
+                settlingTimer = nil
+                guard !stop.isCancelled else { return }
+                emitChanges(router.flush(now: ProcessInfo.processInfo.systemUptime))
+                armSettlingTimer()
+            }
+            if let settlingTimer { CFRunLoopAddTimer(loop, settlingTimer, .commonModes) }
+        }
+
+        link.onPacket = { [weak self] packet in
+            guard let self, !Thread.current.isCancelled, !stop.isCancelled else { return }
+            let dpi = self.calibration.withLock { self.dpi }
+            emitChanges(router.receive(packet, now: ProcessInfo.processInfo.systemUptime, dpi: dpi))
+            armSettlingTimer()
         }
         // Queue the stop into the loop rather than stopping before it starts.
         stop.waitOnCurrentRunLoop()

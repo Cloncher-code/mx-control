@@ -13,6 +13,8 @@ struct InputDemand: Equatable {
         static let otherUp = Kind(rawValue: 1 << 5)
         static let otherDrag = Kind(rawValue: 1 << 6)
         static let scroll = Kind(rawValue: 1 << 7)
+        static let leftDrag = Kind(rawValue: 1 << 8)
+        static let rightDrag = Kind(rawValue: 1 << 9)
     }
     let kinds: Kind
     let modifying: Bool
@@ -21,22 +23,25 @@ struct InputDemand: Equatable {
     let appFeedback: Bool
     let spaceFeedback: Bool
 
-    init(settings: Settings, access: PermissionAccess, connected: Bool, supports: [UInt8]?) {
+    init(settings: Settings, access: PermissionAccess, connected: Bool, supports: [UInt8]?,
+         firmwareButtons: Set<Int> = []) {
         func vibration(_ event: Feedback) -> Bool {
-            guard connected, access.monitoring, settings.feedbackEnabled != false, let wave = settings.waveFor(event) else { return false }
-            return supports?.contains(wave) ?? (Feedback.waves[wave] != nil)
+            guard connected, access.monitoring, settings.feedbackEnabled != false else { return false }
+            return settings.playableWave(event, supported: supports) != nil
         }
 
         let canEdit = connected && access.modifying
         canModifySource = canEdit
-        let remapping = canEdit && settings.hasStandardRemaps
+        let remapping = canEdit && (2...6).contains { !firmwareButtons.contains($0) && settings.action($0) != .original }
         let scaling = canEdit && settings.hasScrollAdjustments
         var types: Kind = []
         if vibration(.left) { types.insert(.leftDown) }
         if vibration(.right) { types.insert(.rightDown) }
-        if vibration(.hold) { types.formUnion([.leftDown, .leftUp, .rightDown, .rightUp]) }
+        if vibration(.hold) { types.formUnion([.leftDown, .leftUp, .leftDrag, .rightDown, .rightUp, .rightDrag]) }
         if remapping { types.formUnion([.otherDown, .otherUp, .otherDrag]) }
-        if [.middle, .back, .forward].contains(where: vibration) { types.insert(.otherDown) }
+        if [2, 3, 4].contains(where: { key in
+            !firmwareButtons.contains(key) && (Feedback.clicks[key].map(vibration) ?? false)
+        }) { types.insert(.otherDown) }
         let axes = Set([Feedback.vertical, .horizontal].filter(vibration))
         if scaling || !axes.isEmpty { types.insert(.scroll) }
         kinds = types

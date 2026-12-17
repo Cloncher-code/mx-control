@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import IOKit.hid
+import OSLog
 import SwiftUI
 
 final class Controller: ObservableObject {
@@ -214,6 +215,7 @@ final class Controller: ObservableObject {
     @Published var status = ""
     @Published var busy = false
     private let input = Input()
+    private let buttonLog = Logger(subsystem: "app.mxcontrol.personal", category: "ButtonRouting")
     private let worker = DispatchQueue(label: "local.mx.hardware", qos: .userInitiated)
     private var timer: Timer?
     private var timerDeadline: TimeInterval?
@@ -250,12 +252,30 @@ final class Controller: ObservableObject {
             guard let self else { return }
             switch output {
             case .pressed(let key):
-                if let event = Feedback.special[key] { self.signal(event) }
+                let event = Feedback.special[key] ?? SpecialPlan.standardButtons[key].flatMap { Feedback.clicks[$0] }
+                if let event { self.signal(event) }
             case .perform(let action):
                 self.input.send(action)
+            case .custom(let key):
+                self.input.sendCustom(SpecialPlan.standardButtons[key] ?? key)
+            case .swipe(let action):
+                if self.input.send(self.settings.swipeDestination(action)),
+                   self.settings.feedbackEnabled != false,
+                   self.settings.playableWave(.missionSwipe, supported: self.waves) != nil {
+                    self.lastGesturePulse = self.now
+                    self.signal(.missionSwipe)
+                }
             }
         }
         special.mode = { [weak self] mode in self?.gestureMode = mode }
+        special.standardCapture = { [weak self] controls in
+            guard let self, !self.stopping, self.input.firmwareButtons != controls else { return }
+            self.input.firmwareButtons = controls
+            // Local system diagnostics only: never record button presses,
+            // shortcut contents, active applications, or clipboard data.
+            self.buttonLog.notice("Firmware side-button routes: \(controls.count, privacy: .public)")
+            self.updateInputDemand(self.maintenance.sleeping ? nil : self.mouse)
+        }
         special.error = { [weak self] error in self?.status = error }
         special.reschedule = { [weak self] in self?.armTimer() }
         // Both event sources run on the main run loop. Gate synchronously
@@ -300,7 +320,11 @@ final class Controller: ObservableObject {
     }
 
     @objc private func appChanged() { signal(.app) }
-    @objc private func spaceChanged() { signal(.space) }
+    private var lastGesturePulse: TimeInterval?
+    @objc private func spaceChanged() {
+        if let lastGesturePulse, now - lastGesturePulse < 0.65 { return }
+        signal(.space)
+    }
 
     func settingsWindow(_ visible: Bool) {
         maintenance.settings(visible, at: now)
@@ -356,8 +380,7 @@ final class Controller: ObservableObject {
 
     func signal(_ event: Feedback) {
         guard !stopping, !maintenance.sleeping, settings.feedbackEnabled != false, let mouse, monitoring,
-              let wave = settings.waveFor(event),
-              waves?.contains(wave) ?? (Feedback.waves[wave] != nil),
+              let wave = settings.playableWave(event, supported: waves),
               pulses.begin(at: ProcessInfo.processInfo.systemUptime, event: event, blocked: busy)
         else { return }
         let revision = generation
@@ -534,7 +557,12 @@ final class Controller: ObservableObject {
         }
         let plan = monitoring ? SpecialPlan(settings, posting: posting, desktops: desktop.canSwitch) : SpecialPlan()
         special.update(selected, plan)
-        let demand = InputDemand(settings: settings, access: access, connected: selected != nil, supports: waves)
+        updateInputDemand(selected)
+    }
+
+    private func updateInputDemand(_ selected: Mouse?) {
+        let demand = InputDemand(settings: settings, access: access, connected: selected != nil,
+                                 supports: waves, firmwareButtons: input.firmwareButtons)
         wheel.update(selected, axes: demand.wheels)
         input.update(demand)
         updateEditingStatus()
@@ -605,17 +633,6 @@ final class Controller: ObservableObject {
             self.settings.targetDPI = value
             self.signal(.dpi)
             self.status = "Применено"
-        }
-    }
-
-    func testPulse(_ wave: UInt8) {
-        guard !busy, monitoring else { return }
-        if WaveMenu(supported: waves).playable(Int(wave)) == nil {
-            status = "Этот сигнал не поддерживается. Выберите другой."
-            return
-        }
-        execute({ try $0.play(wave) }) { _ in
-            self.status = "Мышь подтвердила команду вибрации."
         }
     }
 

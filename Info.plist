@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>MX Control</string>
 <key>CFBundleIdentifier</key><string>app.mxcontrol.personal</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.4</string>
-<key>CFBundleVersion</key><string>14</string>
+<key>CFBundleShortVersionString</key><string>0.9.9</string>
+<key>CFBundleVersion</key><string>25</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSInputMonitoringUsageDescription</key><string>MX Control обращается к MX Master 4 для чтения заряда, настройки DPI и вибрации.</string>
 </dict></plist>

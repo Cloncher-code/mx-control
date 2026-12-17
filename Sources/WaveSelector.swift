@@ -5,9 +5,7 @@ struct WaveSelector: View {
     let event: Feedback
     let current: Int
     let choices: WaveMenu
-    let unavailable: Bool
     let choose: (Int) -> Void
-    let test: (UInt8) -> Void
 
     private func option(_ id: Int) -> some View {
         Button { choose(id) } label: {
@@ -40,9 +38,6 @@ struct WaveSelector: View {
                 }
                 .frame(width: 156)
                 .accessibilityLabel(event.rawValue).accessibilityValue(name)
-                Button { if let playable { test(playable) } } label: { Image(systemName: "play.fill") }
-                    .disabled(unavailable || playable == nil)
-                    .help("Проверить сигнал").accessibilityLabel("Проверить сигнал: \(event.rawValue)")
             }
             if current != -1 && playable == nil {
                 Text("«\(name)» пока недоступен. Назначение сохранено.")

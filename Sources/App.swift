@@ -1,10 +1,13 @@
 import SwiftUI
+import AppKit
 
 struct Dashboard: View {
     @ObservedObject var m: Controller
     @Environment(\.openURL) private var openURL
     @State private var permissionsOpen = false
     @State private var confirmReset = false
+    @State private var recording: RecordedControl?
+    private struct RecordedControl: Identifiable { let id: Int }
     let permissionAssistant: PermissionAssistant
     @State private var part = Part.main
     @State private var number = "1000"
@@ -13,6 +16,10 @@ struct Dashboard: View {
     @State private var angle = 0.0
     @State private var more = false
     @State private var extendedSpeed = false
+    @State private var wheelModeExpanded = false
+    @State private var holdExpanded = false
+    @State private var wheelHapticsExpanded = false
+    @State private var gestureButtonExpanded = false
     private var unavailable: Bool { m.busy || m.mouse == nil || !m.monitoring }
     private var selectedDPI: Int? { DPI.parse(number) }
 
@@ -53,23 +60,27 @@ struct Dashboard: View {
                 Divider()
                 VStack(alignment:.leading,spacing:18) {
                     HStack {
-                        Text(part.rawValue).font(.system(size:23,weight:.bold))
+                        Text(panelTitle).font(.title2.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
                         Spacer()
                         if m.busy { ProgressView().controlSize(.small) }
                     }
                     ScrollView {
-                        VStack(alignment:.leading,spacing:18) {
+                        VStack(alignment:.leading,spacing:16) {
                             switch part {
                             case .sensor: pointer
                             case .pad: touch
-                            case .thumb: wheel(true)
-                            case .main: MagSpeedPanel(model: m).id(m.settingsResetRevision); Divider(); wheel(false); Divider(); assignment(2)
+                            case .thumb:
+                                scrollControls(horizontal: true)
+                                feedbackRow(.horizontal, title: "Вибрация при прокрутке")
+                                extendedScroll(horizontal: true)
+                            case .main: primaryWheel
                             case .forward,.back: assignment(part == .forward ? 4 : 3)
                             case .gesture,.mode,.panel:
                                 if let cid = part.cid { assignment(cid) }
                             case .left,.right:
-                                feedbackRow(part == .left ? .left : .right,title:"Вибрация")
-                                holdOptions
+                                clickFeedback(part == .left ? .left : .right,title:"Вибрация")
+                                holdDisclosure
                             }
                         }.frame(maxWidth:.infinity,alignment:.leading).padding(5)
                     }.id(part)
@@ -86,11 +97,24 @@ struct Dashboard: View {
         } message: {
             Text("Вернутся стандартные кнопки, прокрутка, вибрация и вид приложения в этом аккаунте. Отложенные изменения отменятся. Текущие параметры в памяти мыши и разрешения macOS не меняются.")
         }
+        .sheet(item: $recording) { target in
+            ShortcutSheet { shortcut in
+                m.settings.setCustomShortcut(shortcut, for: target.id)
+                recording = nil
+            } cancel: { recording = nil }
+        }
         .onAppear {
             number = String(m.dpi ?? m.settings.targetDPI ?? 1000)
             power = Double(m.strength ?? 50)
         }
-        .onChange(of:part) { _,_ in m.status = ""; extendedSpeed = false }
+        .onChange(of:part) { _,_ in
+            m.status = ""
+            extendedSpeed = false
+            wheelModeExpanded = false
+            holdExpanded = false
+            wheelHapticsExpanded = false
+            gestureButtonExpanded = false
+        }
         .onChange(of:m.settingsResetRevision) { _,_ in
             edited = false
             number = String(m.dpi ?? 1000)
@@ -143,6 +167,20 @@ struct Dashboard: View {
         }.padding(16).frame(minWidth: 222, alignment: .leading)
     }
 
+    private var showsMissionControl: Bool {
+        part == .gesture && m.settings.assignedAction(SpecialPlan.gesture) == .overview
+    }
+
+    private var panelTitle: String {
+        switch part {
+        case .left: return "Левый клик"
+        case .right: return "Правый клик"
+        case .mode: return "Кнопка режима"
+        case .gesture: return showsMissionControl ? "Mission Control" : "Кнопка жестов"
+        default: return part.rawValue
+        }
+    }
+
     private var missing: String? {
         if m.mouse == nil { return nil }
         if let key = part.cid {
@@ -153,8 +191,12 @@ struct Dashboard: View {
             }
         } else if [.sensor,.pad,.left,.right].contains(part) {
             if !m.monitoring { return "Проверить доступ к мыши" }
-        } else if m.settings.modifiesInput && !m.active { return "Проверить обработку ввода" }
-        else if !m.posting && m.settings.buttons.values.contains(where: { $0.needsKeyboard }) { return "Проверить отправку сочетаний" }
+        } else if !m.posting && m.settings.buttons.values.contains(where: { $0.needsKeyboard }) {
+            return "Проверить отправку сочетаний"
+        } else if m.settings.modifiesInput && !m.trusted &&
+                    (m.settings.hasScrollAdjustments || part == .main) {
+            return "Проверить обработку ввода"
+        }
         if m.settings.needsFeedback && !m.monitoring { return "Проверить доступ к мыши" }
         return nil
     }
@@ -170,24 +212,72 @@ struct Dashboard: View {
     private func original(_ key:Int) -> String {
         switch key {
         case 2: return "Средний клик"
-        case 3: return "Стандартная кнопка «Назад»"
-        case 4: return "Стандартная кнопка «Вперёд»"
-        case 0xc4: return "Смена режима прокрутки"
+        case 3: return "Назад (по умолчанию)"
+        case 4: return "Вперёд (по умолчанию)"
+        case 0xc4: return "Сменить режим"
         default: return "Без переназначения"
         }
     }
 
-    @ViewBuilder private func assignment(_ id:Int) -> some View {
-        Text(id == 2 ? "Нажатие колеса" : "Действие").font(.headline)
-        Picker("Действие",selection:Binding(get:{ m.settings.assignedAction(id) },set:{ m.settings.assign($0, to: id) })) {
-            ForEach(Action.allCases) { Text($0 == .original ? original(id) : $0.rawValue).tag($0) }
-        }.labelsHidden().controlSize(.large).frame(maxWidth:.infinity,alignment:.leading)
-        if id == SpecialPlan.gesture && m.settings.buttons[id] == .overview {
-            Text(gestureHelp).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+    private func assignmentPicker(_ id: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker(id == 2 ? "Нажатие" : "Действие",
+                   selection: Binding(get: { m.settings.assignedAction(id) }, set: { action in
+                if action == .customShortcut { recording = RecordedControl(id: id) }
+                else { m.settings.assign(action, to: id) }
+            })) {
+                ForEach(Action.allCases) { action in
+                    Text(action == .original ? original(id) :
+                         action == .customShortcut ? m.settings.customShortcut(for: id)?.caption ?? action.rawValue :
+                            action.rawValue).tag(action)
+                }
+            }.controlSize(.regular)
+            if m.settings.customShortcut(for: id) != nil {
+                Button("Изменить сочетание…") { recording = RecordedControl(id: id) }.controlSize(.small)
+            }
         }
-        if let event = Feedback.clicks[id] { feedbackRow(event,title:id == 2 ? "Вибрация при нажатии" : "Вибрация") }
-        if let event = Feedback.special[id], (m.settings.buttons[id] ?? .original) != .original {
-            feedbackRow(event,title:"Вибрация")
+    }
+
+    @ViewBuilder private func assignment(_ id: Int) -> some View {
+        if id == SpecialPlan.gesture && showsMissionControl {
+            missionControls
+            DisclosureGroup("Настройки кнопки", isExpanded: $gestureButtonExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    assignmentPicker(id)
+                    clickFeedback(.gesture, title: "Вибрация при клике")
+                }.padding(.top, 8)
+            }
+        } else {
+            assignmentPicker(id)
+            if let event = Feedback.clicks[id] ?? Feedback.special[id] {
+                clickFeedback(event, title: "Вибрация")
+                if Feedback.special[id] != nil,
+                   m.settings.assignedAction(id) == .original, m.settings.waveFor(event) != nil {
+                    Text("Для вибрации назначьте кнопке действие.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var missionControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Направление").font(.headline)
+                Picker("Направление жестов", selection: Binding(
+                    get: { m.settings.invertedGestures == true },
+                    set: { m.settings.invertedGestures = $0 })) {
+                    Text("Обычное").tag(false)
+                    Text("Обратное").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                Text(m.settings.invertedGestures == true ? "Взмах влево → стол справа" : "Взмах влево → стол слева")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            clickFeedback(.missionSwipe, title: "Вибрация при жесте")
+            if m.gestureMode != .active {
+                Text(gestureHelp).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -201,36 +291,61 @@ struct Dashboard: View {
             if !m.posting { return "Нажатие открывает Mission Control. Для смены рабочих столов разрешите отправку сочетаний клавиш." }
             if !m.desktop.canSwitch { return "Доступно только нажатие. Проверьте сочетания для рабочих столов в настройках клавиатуры macOS." }
             return "Нажатие открывает Mission Control. Мышь не подтвердила поддержку движения при удержании."
-        case .active:
-            let directions = m.desktop.key(.left) == nil ? "вправо" : (m.desktop.key(.right) == nil ? "влево" : "влево или вправо")
-            return "Нажмите и отпустите для Mission Control. Чтобы сменить рабочий стол, удерживайте кнопку и сдвиньте мышь \(directions)."
+        case .active: return ""
         }
     }
 
-    @ViewBuilder private func wheel(_ horizontal:Bool) -> some View {
+    private var primaryWheel: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            scrollControls(horizontal: false)
+            assignmentPicker(2)
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                DisclosureGroup("Режим прокрутки", isExpanded: $wheelModeExpanded) {
+                    if wheelModeExpanded {
+                        MagSpeedPanel(model: m).id(m.settingsResetRevision).padding(.top, 8)
+                    }
+                }
+                extendedScroll(horizontal: false)
+                DisclosureGroup("Вибрация колеса", isExpanded: $wheelHapticsExpanded) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        feedbackRow(.vertical, title: "При прокрутке")
+                        clickFeedback(.middle, title: "При нажатии")
+                    }.padding(.top, 8)
+                }
+            }
+        }
+    }
+
+    private func scrollControls(horizontal: Bool) -> some View {
         let speed = horizontal ? $m.settings.speedX : $m.settings.speedY
         let reverse = horizontal ? $m.settings.reverseX : $m.settings.reverseY
         let actual = ScrollSpeed.percentage(speed.wrappedValue)
-        HStack {
-            Text("Скорость прокрутки").font(.headline)
-            Spacer()
-            Text(String(format: "%.0f %%", actual)).monospacedDigit()
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Скорость прокрутки").font(.headline)
+                Spacer()
+                Text(String(format: "%.0f %%", actual)).monospacedDigit()
+            }
+            speedSlider(speed, range: ScrollSpeed.standard, title: "Скорость прокрутки, 0–150%")
+            if actual == 0 {
+                Text("Прокрутка выключена").font(.caption).foregroundStyle(.secondary)
+            }
+            Toggle("Обратная прокрутка", isOn: reverse)
         }
-        speedSlider(speed, range: ScrollSpeed.standard, title: "Скорость прокрутки, 0–150%")
-        if actual == 0 {
-            Text("Прокрутка выключена").font(.caption).foregroundStyle(.secondary)
-        } else if actual > ScrollSpeed.standard.upperBound {
-            Text("Используется повышенная скорость. Измените верхний ползунок, чтобы вернуться к обычной.")
-                .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func extendedScroll(horizontal: Bool) -> some View {
+        let speed = horizontal ? $m.settings.speedX : $m.settings.speedY
+        let actual = ScrollSpeed.percentage(speed.wrappedValue)
+        return DisclosureGroup(isExpanded: $extendedSpeed) {
+            speedSlider(speed, range: ScrollSpeed.extended, title: "Повышенная скорость, 150–500%")
+                .padding(.top, 6)
+        } label: {
+            Text(actual > ScrollSpeed.standard.upperBound
+                ? "Повышенная скорость · \(Int(actual.rounded())) %"
+                : "Повышенная скорость (150–500%)")
         }
-        DisclosureGroup("Дополнительно", isExpanded: $extendedSpeed) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Повышенная скорость: 150–500%").font(.caption)
-                speedSlider(speed, range: ScrollSpeed.extended, title: "Повышенная скорость, 150–500%")
-            }.padding(.top, 6)
-        }
-        Toggle("Обратное направление",isOn:reverse)
-        feedbackRow(horizontal ? .horizontal : .vertical,title:"Вибрация при прокрутке")
     }
 
     private func speedSlider(_ speed: Binding<Double>, range: ClosedRange<Double>, title: String) -> some View {
@@ -272,15 +387,68 @@ struct Dashboard: View {
 
     private func feedbackRow(_ event:Feedback,title:String? = nil) -> some View {
         WaveSelector(title: title ?? event.rawValue, event: event, current: m.settings.waveID(event),
-                     choices: WaveMenu(supported: m.waves), unavailable: unavailable,
-                     choose: { m.settings.setWave($0, for: event) }, test: m.testPulse)
+                     choices: WaveMenu(supported: m.waves), choose: { m.settings.setWave($0, for: event) })
     }
-    @ViewBuilder private var holdOptions: some View {
-        feedbackRow(.hold)
-        if m.settings.waveFor(.hold) != nil {
-            let ms = m.settings.holdMilliseconds ?? 200
-            HStack { Text("Порог удержания"); Spacer(); Text("\(ms) мс").monospacedDigit() }
-            Slider(value:Binding(get:{Double(ms)},set:{m.settings.holdMilliseconds = Int(($0/50).rounded())*50}),in:50...1000)
+    private var trackpadHint: some View {
+        let detail = "В стиле трекпада Mac: слабый, средний и сильный отклик. MX Master 4 проигрывает собственные эффекты, поэтому ощущение не идентично."
+        return Image(systemName: "info.circle")
+            .font(.caption).foregroundStyle(.secondary)
+            .help(detail).accessibilityLabel("В стиле трекпада Mac").accessibilityHint(detail)
+    }
+
+    private func clickFeedback(_ event: Feedback, title: String? = nil) -> some View {
+        let level = m.settings.clickLevel(event)
+        let choices = WaveMenu(supported: m.waves)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Text(title ?? event.rawValue).font(.headline)
+                trackpadHint
+                Spacer()
+            }
+            Picker(title ?? event.rawValue, selection: Binding(
+                get: { m.settings.clickLevel(event) },
+                set: { m.settings.setClickLevel($0, for: event) })) {
+                ForEach(ClickLevel.allCases, id: \.self) { item in
+                    Text(item.title).tag(item)
+                }
+            }.pickerStyle(.segmented).controlSize(.small).labelsHidden()
+            if level == .other {
+                let current = m.settings.waveID(event)
+                let all = (choices.primary + choices.other).sorted()
+                Menu {
+                    ForEach(all, id: \.self) { wave in
+                        Button { m.settings.selectClickWave(Int(wave), for: event) } label: {
+                            if current == Int(wave) {
+                                Label(WaveMenu.name(Int(wave)), systemImage: "checkmark")
+                            } else { Text(WaveMenu.name(Int(wave))) }
+                        }
+                    }
+                } label: {
+                    Text(current == -1 ? "Выбрать эффект…" : WaveMenu.name(current))
+                }.disabled(all.isEmpty)
+                 .accessibilityLabel("Другой эффект: \(event.rawValue)")
+            }
+            if level != .off, m.settings.waveID(event) != -1,
+               m.settings.playableWave(event, supported: m.waves) == nil {
+                Text("Этот эффект сейчас недоступен. Выбор сохранён.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var holdDisclosure: some View {
+        DisclosureGroup("Долгое нажатие", isExpanded: $holdExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Дополнительный отклик для левой и правой кнопок. При перетаскивании не срабатывает.")
+                    .font(.caption).foregroundStyle(.secondary)
+                feedbackRow(.hold, title: "Дополнительная вибрация")
+                if m.settings.waveFor(.hold) != nil {
+                    let ms = m.settings.holdDelay
+                    HStack { Text("Задержка"); Spacer(); Text("\(ms) мс").monospacedDigit() }
+                    Slider(value:Binding(get:{Double(ms)},set:{m.settings.holdMilliseconds = Int(($0/50).rounded())*50}),in:50...1000)
+                        .accessibilityLabel("Задержка дополнительной вибрации")
+                }
+            }.padding(.top, 6)
         }
     }
     @ViewBuilder private var touch: some View {
@@ -293,13 +461,93 @@ struct Dashboard: View {
         }
         Slider(value:Binding(get:{power},set:{power = $0.rounded()}),in:0...100)
         Divider()
-        feedbackRow(.left)
-        feedbackRow(.right)
-        holdOptions
+        clickFeedback(.left)
+        clickFeedback(.right)
+        holdDisclosure
         DisclosureGroup("Другие события",isExpanded:$more) {
             VStack(spacing:12) {
-                ForEach([Feedback.middle,.back,.forward,.horizontal,.vertical,.app,.space,.dpi,.connected],id:\.self) { event in feedbackRow(event) }
+                ForEach([Feedback.middle,.back,.forward,.horizontal,.vertical,.app,.space,.dpi,.connected],id:\.self) { event in
+                    if event.hasButtonPresets { clickFeedback(event) }
+                    else { feedbackRow(event) }
+                }
             }.padding(.top,10)
         }
     }
+}
+
+
+private struct ShortcutSheet: View {
+    let save: (CustomShortcut) -> Void
+    let cancel: () -> Void
+    @State private var captured: CustomShortcut?
+    @State private var invalid = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Своё сочетание").font(.title2.bold())
+            Text("Нажмите сочетание с ⌘, ⌥ или ⌃ либо клавишу F1–F20.")
+                .foregroundStyle(.secondary)
+            Text(captured?.caption ?? "Ожидаю нажатия…").font(.title3.monospaced())
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            if invalid { Text("Одна буква или цифра без модификатора не записывается.").font(.caption) }
+            HStack {
+                Button("Отмена", action: cancel).keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Сохранить") { if let captured { save(captured) } }.disabled(captured == nil)
+            }
+        }
+        .padding(22).frame(width: 415)
+        .background(ShortcutMonitor { event in
+            let flags = UInt64(event.modifierFlags.rawValue) & CustomShortcut.supported.rawValue
+            if flags == 0 && (event.keyCode == 53 || event.keyCode == 48) { return false }
+            let candidate = CustomShortcut(code: event.keyCode, modifiers: flags, label: Self.label(event))
+            captured = candidate.isValid ? candidate : nil
+            invalid = !candidate.isValid
+            return true
+        })
+    }
+
+    private static func label(_ event: NSEvent) -> String {
+        let names: [UInt16: String] = [36:"↩",48:"⇥",49:"Пробел",51:"⌫",53:"Esc",76:"↵",
+                                      115:"Home",116:"PgUp",117:"⌦",119:"End",121:"PgDn",
+                                      123:"←",124:"→",125:"↓",126:"↑"]
+        if let name = names[event.keyCode] { return name }
+        let function: [UInt16] = [122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+        if let i = function.firstIndex(of: event.keyCode) { return "F\(i + 1)" }
+        return event.charactersIgnoringModifiers?.uppercased() ?? ""
+    }
+}
+
+private struct ShortcutMonitor: NSViewRepresentable {
+    let receive: (NSEvent) -> Bool
+
+    final class MonitorView: NSView {
+        var receive: (NSEvent) -> Bool = { _ in false }
+        private var token: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      self.receive(event) else { return event }
+                return nil
+            }
+        }
+
+        func stop() {
+            if let token { NSEvent.removeMonitor(token); self.token = nil }
+        }
+    }
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.receive = receive
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) { view.receive = receive }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
 }

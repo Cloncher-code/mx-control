@@ -97,12 +97,15 @@ enum RuntimeTests {
         func demand(_ available: [UInt8]? = nil, access: PermissionAccess = grants, attached: Bool = true) -> InputDemand {
             InputDemand(settings: settings, access: access, connected: attached, supports: available)
         }
-        precondition(demand().kinds.isEmpty && demand().wheels.isEmpty && !demand().appFeedback && !demand().spaceFeedback)
-        settings.setWave(2, for: .left)
+        precondition(demand().kinds == [.leftDown, .rightDown] && demand().wheels.isEmpty && !demand().appFeedback && !demand().spaceFeedback)
+        settings.setClickLevel(.off, for: .left)
+        settings.setClickLevel(.off, for: .right)
+        precondition(demand().kinds.isEmpty)
+        settings.setClickLevel(.firm, for: .left)
         precondition(demand().kinds == .leftDown && !demand().modifying)
         settings.setWave(3, for: .hold)
         precondition(demand([2]).kinds == .leftDown && demand([]).kinds.isEmpty)
-        precondition(demand([2,3]).kinds == [.leftDown, .leftUp, .rightDown, .rightUp])
+        precondition(demand([2,3]).kinds == [.leftDown, .leftUp, .leftDrag, .rightDown, .rightUp, .rightDrag])
         settings.setWave(4, for: .vertical)
         settings.setWave(30, for: .horizontal)
         precondition(demand().wheels == [.vertical])
