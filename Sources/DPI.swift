@@ -42,3 +42,26 @@ enum DPIWire {
         guard try read(request) == dpi else { throw LinkError.mismatch }
     }
 }
+
+
+enum HapticStrengthWire {
+    typealias Request = (UInt8, [UInt8]) throws -> [UInt8]
+
+    static func decode(_ data: [UInt8]) throws -> UInt8 {
+        guard data.count >= 2 else { throw LinkError.mismatch }
+        if data[0] & 1 == 0 { return 0 }
+        guard data[1] <= 100 else { throw LinkError.mismatch }
+        return data[1]
+    }
+
+    static func reconcile(_ target: UInt8?, _ request: Request) throws -> UInt8 {
+        let config = try request(1, [])
+        let current = try decode(config)
+        guard let target, current != target else { return current }
+        guard target <= 100 else { throw LinkError.unsupported }
+        let flags = target == 0 ? config[0] & 0xfe : config[0] | 1
+        _ = try request(2, [flags, target])
+        guard try decode(request(1, [])) == target else { throw LinkError.mismatch }
+        return target
+    }
+}

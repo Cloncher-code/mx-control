@@ -106,9 +106,12 @@ struct CustomShortcut: Codable, Equatable {
 
     var isValid: Bool {
         let flags = KeyFlags(rawValue: modifiers)
-        return code < 128 && !(54...63).contains(code) && flags.isSubset(of: Self.supported)
-            && (!flags.intersection([.control, .option, .command]).isEmpty || DesktopShortcuts.functionKeys.contains(code))
-            && !label.isEmpty && label.count <= 12 && label.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+        // 54–63 are modifier-only key codes; 127 is not an ordinary key.
+        return code < 127 && !(54...63).contains(code) && flags.isSubset(of: Self.supported)
+            && !label.isEmpty && label.count <= 12
+            && label.unicodeScalars.allSatisfy {
+                !CharacterSet.controlCharacters.contains($0) && $0.properties.generalCategory != .privateUse
+            }
     }
 
     var caption: String {
@@ -120,5 +123,48 @@ struct CustomShortcut: Codable, Equatable {
     func strokes(held: KeyFlags) -> [DesktopShortcuts.Stroke] {
         guard isValid else { return [] }
         return DesktopShortcuts.strokes(.init(code: code, flags: KeyFlags(rawValue: modifiers)), held: held)
+    }
+}
+
+
+struct ShortcutDraft {
+    enum EventResult: Equatable { case passThrough, consumed }
+    enum SpecialKey: UInt16, CaseIterable {
+        case tab = 48, escape = 53
+        var label: String { self == .tab ? "Tab" : "Esc" }
+    }
+
+    private(set) var listening = true
+    private(set) var candidate: CustomShortcut?
+    private(set) var invalid = false
+
+    init(existing: CustomShortcut?) { candidate = existing?.isValid == true ? existing : nil }
+
+    var savable: CustomShortcut? { listening ? nil : candidate }
+
+    mutating func recordAgain() { listening = true; invalid = false }
+
+    // Only heard in the active sheet. Leave Tab/Esc available for focus
+    // and cancellation; the explicit menu can assign either as a key.
+    mutating func receive(code: UInt16, modifiers: UInt64, label: String,
+                          repeated: Bool = false) -> EventResult {
+        guard listening else { return .passThrough }
+        let flags = modifiers & CustomShortcut.supported.rawValue
+        if flags == 0, SpecialKey(rawValue: code) != nil { return .passThrough }
+        guard !repeated else { return .consumed }
+        capture(CustomShortcut(code: code, modifiers: flags, label: label))
+        return .consumed
+    }
+
+    mutating func choose(_ key: SpecialKey) {
+        guard listening else { return }
+        capture(CustomShortcut(code: key.rawValue, modifiers: 0, label: key.label))
+    }
+
+    private mutating func capture(_ value: CustomShortcut) {
+        guard value.isValid else { invalid = true; return }
+        candidate = value
+        invalid = false
+        listening = false
     }
 }

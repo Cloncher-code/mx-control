@@ -20,3 +20,8 @@ if [ -n "$profile" ]; then
 else
     "$dir/core"
 fi
+if [ "$(uname -s)" = Darwin ]; then
+    swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$dir/module-cache" \
+        Sources/LoginAtStartup.swift Tests/LoginAtStartupTests.swift -o "$dir/login-policy"
+    "$dir/login-policy"
+fi

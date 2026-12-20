@@ -1,14 +1,20 @@
 import AppKit
 import SwiftUI
+import OSLog
 
 @main enum MXApp {
     @MainActor static func main() {
+        let arguments = CommandLine.arguments.dropFirst()
+        if arguments == ["--login-item-status"] {
+            print(LoginAtStartup.statusLabel())
+            return
+        }
         let app = NSApplication.shared
-        let delegate = DesktopApplication()
+        let delegate = DesktopApplication(enableLoginItem: arguments == ["--enable-login-item"])
         app.delegate = delegate
-        // Hiding the status item must not hide the app from Dock or Finder
-        // or turn it into a headless agent. Preserve the normal launch path.
-        app.setActivationPolicy(.regular)
+        // Launch as a background accessory. A deliberate open raises the
+        // regular UI and makes the app visible in Dock while editing.
+        app.setActivationPolicy(.accessory)
         withExtendedLifetime(delegate) { app.run() }
     }
 }
@@ -18,16 +24,40 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
     private lazy var model = Controller()
     private var presentation = Presentation()
     private let permissionAssistant = PermissionAssistant()
+    private let loginItem = LoginAtStartup()
+    private let enableLoginItem: Bool
+    private var loginEventSeen = false
+    private var startedInBackground = false
+    private let launchLog = Logger(subsystem: "app.mxcontrol", category: "launch")
+
+    init(enableLoginItem: Bool = false) {
+        self.enableLoginItem = enableLoginItem
+        super.init()
+    }
     private var settingsWindow: NSWindow?
     private var item: NSStatusItem?
     private var batteryLine: NSMenuItem?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        loginEventSeen = !LaunchMode.opensSettings(for: event, explicitBackground: false)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        startedInBackground = !LaunchMode.opensSettings(for: event, explicitBackground: enableLoginItem || loginEventSeen)
         installMainMenu()
+        // Accessing the controller starts the normal hardware and input paths,
+        // even when Dashboard and its window are never allocated.
         model.menuPreferenceChanged = { [weak self] in self?.updateStatusItem() }
         model.batteryChanged = { [weak self] in self?.updateBatteryLine() }
         updateStatusItem()
-        showSettings()
+        if enableLoginItem { loginItem.setEnabled(true) }
+        if startedInBackground {
+            launchLog.notice("Mouse controller started without settings window")
+        } else {
+            showSettings()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -42,6 +72,7 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        loginItem.refresh()
         if settingsWindow?.isVisible == true, settingsWindow?.isMiniaturized == false { model.checkPermissions() }
     }
     func applicationDidHide(_ notification: Notification) {
@@ -54,9 +85,11 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
     func applicationWillTerminate(_ notification: Notification) { model.quit() }
 
     @objc private func showSettings() {
+        NSApp.setActivationPolicy(.regular)
+        loginItem.refresh()
         let request = presentation.openSettings()
         if request == .create || settingsWindow == nil {
-            let dashboard = Dashboard(m: model, permissionAssistant: permissionAssistant)
+            let dashboard = Dashboard(m: model, loginItem: loginItem, permissionAssistant: permissionAssistant)
                 .frame(width: 1000, height: 620)
             let window = NSWindow(contentViewController: NSHostingController(rootView: dashboard))
             window.styleMask = [.titled, .closable, .miniaturizable]
@@ -85,6 +118,7 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
         // Release the SwiftUI hierarchy (including the preview) on close. It
         // is not needed to keep the separate controller running.
         closing.contentViewController = nil
+        if startedInBackground { NSApp.setActivationPolicy(.accessory) }
     }
     func windowDidMiniaturize(_ notification: Notification) {
         permissionAssistant.dismiss()

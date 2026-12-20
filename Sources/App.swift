@@ -3,6 +3,7 @@ import AppKit
 
 struct Dashboard: View {
     @ObservedObject var m: Controller
+    @ObservedObject var loginItem: LoginAtStartup
     @Environment(\.openURL) private var openURL
     @State private var permissionsOpen = false
     @State private var confirmReset = false
@@ -98,7 +99,7 @@ struct Dashboard: View {
             Text("Вернутся стандартные кнопки, прокрутка, вибрация и вид приложения в этом аккаунте. Отложенные изменения отменятся. Текущие параметры в памяти мыши и разрешения macOS не меняются.")
         }
         .sheet(item: $recording) { target in
-            ShortcutSheet { shortcut in
+            ShortcutSheet(existing: m.settings.customShortcut(for: target.id)) { shortcut in
                 m.settings.setCustomShortcut(shortcut, for: target.id)
                 recording = nil
             } cancel: { recording = nil }
@@ -126,6 +127,10 @@ struct Dashboard: View {
 
     private var appOptions: some View {
         Menu {
+            Toggle("Запускать при входе", isOn: Binding(get: { loginItem.isEnabled }, set: loginItem.setEnabled))
+            if loginItem.needsSystemSettings {
+                Button("Настройки автозапуска macOS…") { loginItem.openSystemSettings() }
+            }
             Toggle("Показывать значок в строке меню", isOn: Binding(get: { m.showsMenuIcon }, set: m.showMenuIcon))
             Picker("Цвет мыши", selection: Binding(get: { m.finish }, set: m.chooseFinish)) {
                 ForEach(Finish.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -479,32 +484,52 @@ struct Dashboard: View {
 private struct ShortcutSheet: View {
     let save: (CustomShortcut) -> Void
     let cancel: () -> Void
-    @State private var captured: CustomShortcut?
-    @State private var invalid = false
+    @State private var draft: ShortcutDraft
+
+    init(existing: CustomShortcut?, save: @escaping (CustomShortcut) -> Void, cancel: @escaping () -> Void) {
+        _draft = State(initialValue: ShortcutDraft(existing: existing))
+        self.save = save
+        self.cancel = cancel
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Своё сочетание").font(.title2.bold())
-            Text("Нажмите сочетание с ⌘, ⌥ или ⌃ либо клавишу F1–F20.")
-                .foregroundStyle(.secondary)
-            Text(captured?.caption ?? "Ожидаю нажатия…").font(.title3.monospaced())
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            if invalid { Text("Одна буква или цифра без модификатора не записывается.").font(.caption) }
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Своё сочетание").font(.title2.weight(.semibold))
+            VStack(spacing: 5) {
+                Text(draft.listening ? "Нажмите клавишу или сочетание" : (draft.savable?.caption ?? ""))
+                    .font(draft.listening ? .body : .title3.monospaced())
+                    .foregroundStyle(draft.listening ? Color.secondary : Color.primary)
+                if draft.listening, let existing = draft.candidate {
+                    Text("Текущее: \(existing.caption)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            if draft.invalid {
+                Text("Эту клавишу macOS не передала как обычное нажатие. Попробуйте другую.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
-                Button("Отмена", action: cancel).keyboardShortcut(.cancelAction)
+                if draft.listening {
+                    Menu("Tab / Esc") {
+                        ForEach(ShortcutDraft.SpecialKey.allCases, id: \.self) { key in
+                            Button(key.label) { draft.choose(key) }
+                        }
+                    }.controlSize(.small)
+                    .accessibilityLabel("Назначить Tab или Esc")
+                } else {
+                    Button("Перезаписать") { draft.recordAgain() }.controlSize(.small)
+                }
                 Spacer()
-                Button("Сохранить") { if let captured { save(captured) } }.disabled(captured == nil)
+                Button("Отмена", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Сохранить") { if let value = draft.savable { save(value) } }
+                    .keyboardShortcut(.defaultAction).disabled(draft.savable == nil)
             }
         }
         .padding(22).frame(width: 415)
         .background(ShortcutMonitor { event in
-            let flags = UInt64(event.modifierFlags.rawValue) & CustomShortcut.supported.rawValue
-            if flags == 0 && (event.keyCode == 53 || event.keyCode == 48) { return false }
-            let candidate = CustomShortcut(code: event.keyCode, modifiers: flags, label: Self.label(event))
-            captured = candidate.isValid ? candidate : nil
-            invalid = !candidate.isValid
-            return true
+            draft.receive(code: event.keyCode, modifiers: UInt64(event.modifierFlags.rawValue),
+                          label: Self.label(event), repeated: event.isARepeat) == .consumed
         })
     }
 

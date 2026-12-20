@@ -11,6 +11,7 @@ enum InteractionTests {
         gestures()
         shortcuts()
         sideButtons()
+        shortcutRecording()
     }
 
     private static func continuousScroll() {
@@ -173,7 +174,7 @@ enum InteractionTests {
         precondition(chord.strokes(held: []).map { $0.code } == [56, 55, 8, 8, 55, 56])
         precondition(chord.strokes(held: .option).isEmpty)
         precondition(!CustomShortcut(code: 55, modifiers: KeyFlags.command.rawValue, label: "⌘").isValid)
-        precondition(!CustomShortcut(code: 8, modifiers: 0, label: "C").isValid)
+        precondition(CustomShortcut(code: 8, modifiers: 0, label: "C").isValid)
         precondition(CustomShortcut(code: 122, modifiers: 0, label: "F1").isValid)
         settings.setCustomShortcut(chord, for: 0xc3)
         settings.setCustomShortcut(chord, for: 3)
@@ -360,6 +361,39 @@ enum InteractionTests {
         settings.assign(.original, to: 3)
         precondition(SpecialPlan(settings, posting: true, desktops: false).actions[0x53] == nil)
         print("PASS back/forward firmware controls, CoreGraphics fallback, complete copy/paste chord and no repeat")
+    }
+
+    private static func shortcutRecording() {
+        let saved = CustomShortcut(code: 8, modifiers: KeyFlags.command.rawValue, label: "C")
+        var draft = ShortcutDraft(existing: saved)
+        precondition(draft.candidate == saved && draft.savable == nil)
+        precondition(draft.receive(code: 48, modifiers: 0, label: "Tab") == .passThrough)
+        precondition(draft.receive(code: 53, modifiers: 0, label: "Esc") == .passThrough)
+        precondition(draft.receive(code: 55, modifiers: KeyFlags.command.rawValue, label: "⌘") == .consumed)
+        precondition(draft.invalid && draft.candidate == saved)
+        precondition(draft.receive(code: 6, modifiers: 0, label: "Z", repeated: true) == .consumed)
+        precondition(draft.listening && draft.savable == nil)
+        precondition(draft.receive(code: 6, modifiers: KeyFlags.shift.rawValue, label: "Z") == .consumed)
+        precondition(draft.savable?.caption == "⇧Z" && !draft.listening)
+        precondition(draft.receive(code: 0, modifiers: 0, label: "A") == .passThrough)
+        precondition(draft.savable?.caption == "⇧Z")
+        draft.recordAgain()
+        draft.choose(.tab)
+        precondition(draft.savable?.code == 48 && draft.savable?.strokes(held: []).map(\.code) == [48, 48])
+        draft.recordAgain()
+        draft.choose(.escape)
+        precondition(draft.savable?.caption == "Esc")
+        draft.recordAgain()
+        let complex = KeyFlags([.command, .control, .option, .shift])
+        precondition(draft.receive(code: 8, modifiers: complex.rawValue, label: "С") == .consumed)
+        precondition(draft.savable?.caption == "⌃⌥⇧⌘С")
+        precondition(draft.savable?.strokes(held: []).map(\.down) == [true,true,true,true,true,false,false,false,false,false])
+        var plain = ShortcutDraft(existing: nil)
+        precondition(plain.receive(code: 36, modifiers: 0, label: "↩") == .consumed)
+        precondition(plain.savable?.caption == "↩")
+        precondition(!CustomShortcut(code: 127, modifiers: 0, label: "Power").isValid)
+        precondition(!CustomShortcut(code: 8, modifiers: 0, label: "\u{F700}").isValid)
+        print("PASS shortcut recorder: edit preserves current, single and multi-key, reserved navigation, repeats and explicit save")
     }
 
     private static func shortcuts() {

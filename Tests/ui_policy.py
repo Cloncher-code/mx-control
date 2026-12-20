@@ -66,6 +66,14 @@ class InterfacePolicy(unittest.TestCase):
         self.assertNotIn("arrow.clockwise", (ROOT / "Sources/MagSpeedPanel.swift").read_text())
         self.assertNotIn("Мышь подтвердила команду вибрации", (ROOT / "Sources/Controller.swift").read_text())
 
+    def test_shortcut_recording_is_explicit_and_scoped(self):
+        dashboard = (ROOT / "Sources/App.swift").read_text()
+        self.assertIn('ShortcutSheet(existing: m.settings.customShortcut(for: target.id))', dashboard)
+        self.assertIn('draft.savable == nil', dashboard)
+        self.assertIn('Menu("Tab / Esc")', dashboard)
+        self.assertIn('event.window === window', dashboard)
+        self.assertNotIn("addGlobalMonitorForEvents", dashboard)
+
     def test_only_one_accessibility_stop_per_diagram_control(self):
         diagram = (ROOT / "Sources/MouseMap.swift").read_text()
         self.assertIn(".accessibilityHidden(true).position(x:x,y:y)", diagram)

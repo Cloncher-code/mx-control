@@ -215,6 +215,7 @@ final class Controller: ObservableObject {
     @Published var status = ""
     @Published var busy = false
     private let input = Input()
+    private let readinessLog = Logger(subsystem: "app.mxcontrol", category: "hardware-readiness")
     private let buttonLog = Logger(subsystem: "app.mxcontrol.personal", category: "ButtonRouting")
     private let worker = DispatchQueue(label: "local.mx.hardware", qos: .userInitiated)
     private var timer: Timer?
@@ -590,37 +591,50 @@ final class Controller: ObservableObject {
         }
     }
 
+    private func vibrationKey(for mouse: Mouse) -> String {
+        mouse.profile ?? "product.\(mouse.productID)"
+    }
+
     private func readDevice(restore: Bool, notify: Bool = true) {
+        guard let mouse else { return }
+        let device = vibrationKey(for: mouse)
         let target = restore ? settings.restorationDPI : nil
-        execute({ link -> (Int, [UInt8]?, UInt8?, UInt8?) in
+        let targetIntensity = restore ? settings.savedVibration(for: device) : nil
+        execute({ link -> (Int, [UInt8]?, UInt8?, UInt8?, Bool) in
             let current = try link.dpi()
             if let target, current != target { try link.apply(target) }
             var supported: [UInt8]?
             var intensity: UInt8?
             if let index = try? link.feature(0x19b0) {
                 if let caps = try? link.request(index, 0), caps.count >= 8 { supported = Feedback.supported(caps) }
-                if let config = try? link.request(index, 1) { intensity = config[0] & 1 == 0 ? 0 : config[1] }
+                intensity = try? HapticStrengthWire.reconcile(targetIntensity) { try link.request(index, $0, $1) }
             }
             let info = try? link.request(link.feature(0x0003),0)
             let variant = info.flatMap { $0.count > 13 ? $0[13] : nil }
-            return (target ?? current, supported, intensity, variant)
+            let verified = targetIntensity == nil || intensity == targetIntensity
+            return (target ?? current, supported, intensity, variant, verified)
         }) { value in
-            self.recovery.reset()
+            if value.4 { self.recovery.reset() }
+            else { self.recovery.failed(at: self.now, maxRetries: 3) }
             self.dpi = value.0
             self.waves = value.1
             self.strength = value.2
-            // A saved wave can become available only after reading the mask.
+            // Import the existing physical value on first connection. Never
+            // overwrite a saved preference when a write/readback failed.
+            if let intensity = value.2, self.settings.savedVibration(for: device) == nil {
+                self.settings.saveVibration(intensity, for: device)
+            }
             self.synchronize()
             self.variant = value.3
             if let key = self.mouse?.profile, UserDefaults.standard.string(forKey:key) != nil {
                 self.finish.remember(key:key,variant:self.variant)
             } else { self.finish = Finish.resolve(key:self.mouse?.profile,variant:self.variant) }
+            self.readinessLog.notice("Mouse HID ready: cursor read, vibration read \(value.2 != nil, privacy: .public), saved strength verified \(value.4, privacy: .public), input control \(self.trusted, privacy: .public), input monitoring \(self.monitoring, privacy: .public), shortcut posting \(self.posting, privacy: .public)")
             if restore && notify { self.signal(.connected) }
         } failure: {
-            self.wantsRestoreAfterRecovery = target != nil && self.settings.restorationDPI != nil
-            // Early registry arrival may precede the device answering HID++.
-            // Recover read-only even when saved DPI restoration is off.
-            self.recovery.failed(at: self.now, maxRetries: self.wantsRestoreAfterRecovery ? nil : 3)
+            self.wantsRestoreAfterRecovery = (target != nil && self.settings.restorationDPI != nil) || targetIntensity != nil
+            // Early registry arrival can precede the device answering HID++.
+            self.recovery.failed(at: self.now, maxRetries: target != nil ? nil : 3)
         }
     }
 
@@ -629,21 +643,23 @@ final class Controller: ObservableObject {
         recovery.reset()
         execute({ try $0.apply(value) }) { _ in
             self.dpi = value
-            if self.settings.restoreDPI == nil && self.settings.targetDPI == nil { self.settings.restoreDPI = false }
-            self.settings.targetDPI = value
+            self.settings.rememberDPI(value)
             self.signal(.dpi)
             self.status = "Применено"
         }
     }
 
     func intensity(_ value: UInt8) {
+        guard value <= 100, let mouse else { return }
+        let device = vibrationKey(for: mouse)
         execute({ link in
             let index = try link.feature(0x19b0)
-            let flags = try link.request(index, 1)[0]
-            _ = try link.request(index, 2, [value == 0 ? flags & 0xfe : flags | 1, value])
-            let config = try link.request(index, 1)
-            return config[0] & 1 == 0 ? 0 : config[1]
-        }) { amount in self.strength = amount; self.status = "Применено" }
+            return try HapticStrengthWire.reconcile(value) { try link.request(index, $0, $1) }
+        }) { amount in
+            self.strength = amount
+            self.settings.saveVibration(amount, for: device)
+            self.status = "Применено"
+        }
     }
 
     private func execute<T>(_ operation: @escaping (Link) throws -> T, success: @escaping (T) -> Void, failure: @escaping () -> Void = {}) {

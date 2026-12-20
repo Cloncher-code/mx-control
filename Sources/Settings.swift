@@ -48,6 +48,7 @@ struct Settings: Codable, Equatable {
     var holdMilliseconds: Int?
     var feedbackEnabled: Bool?
     var restoreDPI: Bool?
+    private var deviceVibration: [String: UInt8]?
     var patterns: [String: Int]?
     private var legacyButtons = [Int: Action]()
     private var extraButtons: [Int: Action]?
@@ -141,7 +142,7 @@ struct Settings: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case holdMilliseconds, feedbackEnabled, restoreDPI, patterns, customShortcuts, clickLevels, otherClickWaves, otherClickSelected, invertedGestures
+        case holdMilliseconds, feedbackEnabled, restoreDPI, deviceVibration, patterns, customShortcuts, clickLevels, otherClickWaves, otherClickSelected, invertedGestures
         case legacyButtons = "buttons"
         case extraButtons = "desktopActionExtras"
         case reverseY, reverseX, buzzSide, buzzMiddle, buzzX, buzzY, buzzConnect
@@ -166,6 +167,24 @@ struct Settings: Codable, Equatable {
         guard (2...6).contains(button) else { return .original }
         return extraButtons?[button] ?? legacyButtons[button] ?? .original
     }
+    func savedVibration(for device: String) -> UInt8? {
+        guard let value = deviceVibration?[device], value <= 100 else { return nil }
+        return value
+    }
+
+    mutating func saveVibration(_ value: UInt8, for device: String) {
+        guard value <= 100 else { return }
+        var values = deviceVibration ?? [:]
+        values[device] = value
+        deviceVibration = values
+    }
+
+    mutating func rememberDPI(_ value: Int) {
+        guard DPI.valid(value) else { return }
+        targetDPI = value
+        // Explicit opt-out remains binding; a new saved DPI is restored by default.
+    }
+
     static let key = "settings.v1"
     static func load() -> Self {
         guard let data = UserDefaults.standard.data(forKey: key),

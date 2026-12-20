@@ -78,6 +78,38 @@ import Foundation
 
     static func main() throws {
         testHIDRouting()
+        var remembered = Settings()
+        remembered.rememberDPI(1450)
+        precondition(remembered.restorationDPI == 1450)
+        remembered.restoreDPI = false
+        remembered.rememberDPI(1700)
+        precondition(remembered.restorationDPI == nil)
+        remembered.saveVibration(0, for: "mouse-a")
+        remembered.saveVibration(68, for: "mouse-b")
+        let reloaded = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(remembered))
+        precondition(reloaded.savedVibration(for: "mouse-a") == 0)
+        precondition(reloaded.savedVibration(for: "mouse-b") == 68)
+        precondition(reloaded.savedVibration(for: "different") == nil)
+        var gain: [UInt8] = [0x81, 35]
+        var writes = 0
+        let fake: HapticStrengthWire.Request = { function, bytes in
+            if function == 2 { writes += 1; gain = bytes }
+            return gain
+        }
+        let imported = try HapticStrengthWire.reconcile(nil, fake)
+        precondition(imported == 35 && writes == 0)
+        let restoredGain = try HapticStrengthWire.reconcile(68, fake)
+        precondition(restoredGain == 68 && writes == 1 && gain == [0x81, 68])
+        let unchanged = try HapticStrengthWire.reconcile(68, fake)
+        precondition(unchanged == 68 && writes == 1)
+        let silenced = try HapticStrengthWire.reconcile(0, fake)
+        precondition(silenced == 0 && writes == 2 && gain == [0x80, 0])
+        do {
+            _ = try HapticStrengthWire.reconcile(68) { _,_ in [0x81, 40] }
+            preconditionFailure("Accepted an unverified vibration change")
+        } catch { }
+        print("PASS background restore: cursor opt-out, per-device vibration, zero, round-trip, idempotency and readback")
+
         try MagSpeedTests.run()
         try OfflinePreferencesTests.run()
         HardwareSessionTests.run()
