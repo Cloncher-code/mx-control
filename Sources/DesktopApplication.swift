@@ -27,7 +27,7 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
     private let loginItem = LoginAtStartup()
     private let enableLoginItem: Bool
     private var loginEventSeen = false
-    private var startedInBackground = false
+    private let background = CommandLine.arguments.dropFirst() == ["--background"]
     private let launchLog = Logger(subsystem: "app.mxcontrol", category: "launch")
 
     init(enableLoginItem: Bool = false) {
@@ -45,7 +45,7 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
-        startedInBackground = !LaunchMode.opensSettings(for: event, explicitBackground: enableLoginItem || loginEventSeen)
+        let startedInBackground = !LaunchMode.opensSettings(for: event, explicitBackground: background || enableLoginItem || loginEventSeen)
         installMainMenu()
         // Accessing the controller starts the normal hardware and input paths,
         // even when Dashboard and its window are never allocated.
@@ -54,7 +54,7 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
         updateStatusItem()
         if enableLoginItem { loginItem.setEnabled(true) }
         if startedInBackground {
-            launchLog.notice("Mouse controller started without settings window")
+            launchLog.notice("Background start: accessory \(NSApp.activationPolicy() == .accessory, privacy: .public), no settings window \(self.settingsWindow == nil, privacy: .public), monitoring \(self.model.monitoring, privacy: .public), modifying \(self.model.trusted, privacy: .public), posting \(self.model.posting, privacy: .public)")
         } else {
             showSettings()
         }
@@ -118,7 +118,7 @@ final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindowDelegat
         // Release the SwiftUI hierarchy (including the preview) on close. It
         // is not needed to keep the separate controller running.
         closing.contentViewController = nil
-        if startedInBackground { NSApp.setActivationPolicy(.accessory) }
+        NSApp.setActivationPolicy(.accessory)
     }
     func windowDidMiniaturize(_ notification: Notification) {
         permissionAssistant.dismiss()

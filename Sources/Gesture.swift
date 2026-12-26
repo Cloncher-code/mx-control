@@ -190,7 +190,7 @@ private struct Gesture {
         guard let deadline, released || now >= deadline else { return nil }
         defer { clearStroke() }
         let x = runX + reversalX, y = runY + reversalY
-        guard abs(x) >= threshold, abs(x) * 5 >= abs(y) * 4,
+        guard abs(x) >= threshold, abs(x) > abs(y),
               firedAt.map({ now - $0 >= Self.cooldown }) ?? true else { return nil }
         moved = true
         firedAt = now

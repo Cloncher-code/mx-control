@@ -15,7 +15,7 @@ cp Assets/MX.icns Assets/MenuTemplate.png Assets/MouseRender.png "$app/Contents/
 cp Info.plist "$app/Contents/"
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/mxmodules" -O Sources/*.swift -o "$app/Contents/MacOS/MXControl"
 Tools/sign-local.sh "$app"
-chmod a+r "$app/Contents/_CodeSignature/CodeResources"
+chmod -R a+rX "$app"
 codesign --verify --strict --verbose "$app"
 if [[ "${1:-}" == --shared-pkg ]]; then
     sh Tools/package-shared.sh "$app" "MX-Control-All-Users.pkg"

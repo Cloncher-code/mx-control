@@ -21,7 +21,7 @@ struct Dashboard: View {
     @State private var holdExpanded = false
     @State private var wheelHapticsExpanded = false
     @State private var gestureButtonExpanded = false
-    private var unavailable: Bool { m.busy || m.mouse == nil || !m.monitoring }
+    private var unavailable: Bool { m.busy || (m.mouse != nil && !m.monitoring) }
     private var selectedDPI: Int? { DPI.parse(number) }
 
     var body: some View {
@@ -105,8 +105,8 @@ struct Dashboard: View {
             } cancel: { recording = nil }
         }
         .onAppear {
-            number = String(m.dpi ?? m.settings.targetDPI ?? 1000)
-            power = Double(m.strength ?? 50)
+            number = String(m.settings.pendingDPI ?? m.dpi ?? m.settings.targetDPI ?? 1000)
+            power = Double(m.settings.pendingStrength ?? m.strength ?? 50)
         }
         .onChange(of:part) { _,_ in
             m.status = ""
@@ -119,6 +119,7 @@ struct Dashboard: View {
         .onChange(of:m.settingsResetRevision) { _,_ in
             edited = false
             number = String(m.dpi ?? 1000)
+            power = Double(m.strength ?? 50)
             extendedSpeed = false
         }
         .onChange(of:m.dpi) { _, value in if let value, !edited { number = String(value) } }
@@ -127,7 +128,9 @@ struct Dashboard: View {
 
     private var appOptions: some View {
         Menu {
-            Toggle("Запускать при входе", isOn: Binding(get: { loginItem.isEnabled }, set: loginItem.setEnabled))
+            Text("MX Control \(AppVersion.current)")
+            Divider()
+            Toggle("Автозапуск при входе в macOS", isOn: Binding(get: { loginItem.isEnabled }, set: loginItem.setEnabled))
             if loginItem.needsSystemSettings {
                 Button("Настройки автозапуска macOS…") { loginItem.openSystemSettings() }
             }
@@ -374,7 +377,7 @@ struct Dashboard: View {
             Stepper("Изменить DPI",onIncrement:{enter(DPI.nearest(nearest+50))},onDecrement:{enter(DPI.nearest(nearest-50))}).labelsHidden()
             Text("DPI").font(.headline)
             Spacer()
-            Button("Применить") { apply() }.buttonStyle(.borderedProminent).disabled(unavailable || selectedDPI != nearest)
+            Button(m.mouse == nil ? "Сохранить" : "Применить") { apply() }.buttonStyle(.borderedProminent).disabled(unavailable || selectedDPI != nearest)
         }
         if selectedDPI != nearest {
             if selectedDPI != nil { Button("Использовать \(nearest) DPI") { enter(nearest) } }
@@ -382,7 +385,7 @@ struct Dashboard: View {
         }
         DPIScale(value:nearest,change:enter)
         Toggle("Восстанавливать DPI при подключении",isOn:Binding(
-            get:{ m.settings.restoreDPI ?? (m.settings.targetDPI != nil) },
+            get:{ m.settings.restoreDPI ?? (m.settings.pendingDPI != nil || m.settings.targetDPI != nil) },
             set:{ flag in
                 m.settings.restoreDPI = flag
                 if flag { m.settings.targetDPI = m.dpi ?? m.settings.targetDPI }
@@ -462,7 +465,7 @@ struct Dashboard: View {
             Text("Сила").font(.headline)
             Spacer()
             Text("\(Int(power)) %")
-            Button("Применить") { m.intensity(UInt8(power)) }.disabled(unavailable)
+            Button(m.mouse == nil ? "Сохранить" : "Применить") { m.intensity(UInt8(power)) }.disabled(unavailable)
         }
         Slider(value:Binding(get:{power},set:{power = $0.rounded()}),in:0...100)
         Divider()

@@ -9,7 +9,7 @@ enum LinkError: LocalizedError {
         case .timeout: return "Нет ответа. Подвигайте мышью и повторите."
         case .rejected(let code): return "Мышь отклонила команду (код \(code))."
         case .unsupported: return "Мышь не поддерживает эту команду."
-        case .mismatch: return "Мышь не подтвердила настройку DPI."
+        case .mismatch: return "Мышь не подтвердила настройку."
         }
     }
 }

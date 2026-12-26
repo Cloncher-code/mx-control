@@ -286,7 +286,7 @@ enum InteractionTests {
         precondition(xy(125, 0, 0.025).isEmpty && xy(-40, 0, 0.045).isEmpty)
         precondition(feed(up, 0.05).isEmpty)
 
-        for (x,y) in [(0,220),(105,160),(8000,0),(-90,0)] {
+        for (x,y) in [(0,220),(120,130),(-105,105),(105,160),(8000,0),(-90,0)] {
             fresh()
             precondition(xy(x, y, 0.1).isEmpty && feed(up, 0.2).isEmpty && router.deadline == nil)
         }

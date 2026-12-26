@@ -97,11 +97,17 @@ final class Special {
     private func listen(_ mouse: Mouse, _ wanted: SpecialPlan, revision: Int, stop: StopSignal) throws {
         let link = try Link(mouse, channel: .buttons)
         let index = try link.feature(0x1b04)
-        let request: ButtonCapture.Request = { try link.request(index, $0, $1) }
+        let release: ButtonCapture.Request = { try link.request(index, $0, $1) }
+        // Stop acquiring controls as soon as this session goes inactive.
+        // Owned diversions still need to be released during cancellation.
+        let request: ButtonCapture.Request = { fn, bytes in
+            guard !stop.isCancelled else { throw LinkError.absent }
+            return try release(fn, bytes)
+        }
         var owned = [ButtonCapture]()
         defer {
             link.onPacket = nil
-            for capture in owned.reversed() { try? capture.release(request) }
+            for capture in owned.reversed() { try? capture.release(release) }
         }
         var active = [Int: Action]()
         var raw = false
@@ -115,7 +121,7 @@ final class Special {
                 if capture.usesXY { raw = true }
             } catch {
                 // A failed control must not take working buttons down with it.
-                try? capture.release(request)
+                try? capture.release(release)
                 if let title = Feedback.special[key]?.rawValue {
                     emit(revision) { $0.error?("\(title): \(error.localizedDescription)") }
                 }
@@ -125,7 +131,14 @@ final class Special {
         // An unsupported standard CID is not itself a device failure.
         // Leave those buttons in CoreGraphics rather than retrying forever.
         let fallbackOnly = wanted.actions.keys.allSatisfy { SpecialPlan.standardButtons[$0] != nil }
-        if active.isEmpty && fallbackOnly { return }
+        if active.isEmpty && fallbackOnly {
+            emit(revision) {
+                $0.thread = nil
+                $0.signal = nil
+                $0.partialFailure = true
+            }
+            return
+        }
         guard !active.isEmpty else { throw LinkError.unsupported }
         let standard = Set(active.keys.compactMap { SpecialPlan.standardButtons[$0] })
         emit(revision) { $0.standardCapture?(standard) }

@@ -3,6 +3,10 @@ import Carbon
 import Combine
 import ServiceManagement
 
+enum AppVersion {
+    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+}
+
 enum LaunchMode {
     static func opensSettings(eventID: AEEventID?, detail: OSType?, explicitBackground: Bool) -> Bool {
         !explicitBackground && !(eventID == kAEOpenApplication && detail == keyAELaunchedAsLogInItem)
@@ -23,12 +27,18 @@ final class LoginAtStartup: ObservableObject {
     var isEnabled: Bool { status == .enabled }
     var needsSystemSettings: Bool { status == .requiresApproval || failed }
 
-    func refresh() { status = SMAppService.mainApp.status }
+    func refresh() {
+        let current = SMAppService.mainApp.status
+        if current != status {
+            status = current
+            failed = false
+        }
+    }
 
     func setEnabled(_ enabled: Bool) {
         failed = false
         let service = SMAppService.mainApp
-        defer { refresh() }
+
         do {
             if enabled {
                 if service.status != .enabled && service.status != .requiresApproval {
@@ -38,8 +48,11 @@ final class LoginAtStartup: ObservableObject {
                 try service.unregister()
             }
         } catch {
+            refresh()
             failed = true
+            return
         }
+        refresh()
     }
 
     func openSystemSettings() { SMAppService.openSystemSettingsLoginItems() }

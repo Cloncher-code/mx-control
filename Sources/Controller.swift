@@ -81,7 +81,6 @@ final class Controller: ObservableObject {
         magSpeedReadPending = false
         wheelSync.stop()
         recovery.reset()
-        wantsRestoreAfterRecovery = false
         settings = Settings()
         finish = .white
         if !showsMenuIcon {
@@ -230,7 +229,6 @@ final class Controller: ObservableObject {
     private let wheel = WheelMonitor()
     private var automaticError: String?
     private var recovery = RetrySchedule()
-    private var wantsRestoreAfterRecovery = false
     private var hardwareSession = HardwareSession(foreground: Controller.onConsole())
     private let hardwareEpoch = HardwareEpoch()
     private var generation = 0 { didSet { hardwareEpoch.set(generation) } }
@@ -329,7 +327,7 @@ final class Controller: ObservableObject {
 
     func settingsWindow(_ visible: Bool) {
         maintenance.settings(visible, at: now)
-        if visible { refresh(recheck: true, restoreDPI: false) }
+        if visible { refresh(recheck: true, allowRetry: false) }
         else { armTimer() }
     }
 
@@ -372,7 +370,7 @@ final class Controller: ObservableObject {
             refresh(scan: due.contains(.scan))
         } else {
             if let deadline = special.nextRetry, deadline <= now { synchronize() }
-            tryRestoreDPI()
+            retryDeviceSync()
             if maintenance.showsBattery { readBattery() }
         }
         runQueuedWheelWork()
@@ -415,9 +413,8 @@ final class Controller: ObservableObject {
         if hardwareSession.running, monitoring { special.retryFailedControls(on: mouse) }
     }
 
-    // Status checks use effective preflights; no Settings UI, permissions
-    // requests, device scan, or DPI write is dispatched by this button.
-    func checkPermissions() { refresh(recheck: true, restoreDPI: false) }
+    // No prompts or scan. Newly granted monitoring resumes device sync.
+    func checkPermissions() { refresh(recheck: true, allowRetry: false) }
 
     @objc private func sleep() {
         applyHardwareTransition(hardwareSession.setAwake(false))
@@ -447,7 +444,7 @@ final class Controller: ObservableObject {
     }
 
     private func refresh(scan: Bool = false, force: Bool = false, recheck: Bool = false,
-                         updateBattery: Bool = false, restoreDPI: Bool = true) {
+                         updateBattery: Bool = false, allowRetry: Bool = true) {
         guard !stopping, !maintenance.sleeping else { return }
         let found: Mouse?
         if scan {
@@ -455,8 +452,14 @@ final class Controller: ObservableObject {
             // Keep the selected device if a second supported mouse appears.
             found = mice.first { $0.registryID == mouse?.registryID } ?? mice.min { $0.registryID < $1.registryID }
         } else { found = mouse }
-        let newAccess = probePermissions(force: force || recheck)
+        // With no mouse and no settings window, the registry watcher is
+        // sufficient. Always preflight on arrival and explicit checks.
         let changedDevice = found?.registryID != mouse?.registryID
+        if found == nil && !changedDevice && !maintenance.hasSettings && !force && !recheck {
+            armTimer()
+            return
+        }
+        let newAccess = probePermissions(force: force || recheck || changedDevice)
         let changed = changedDevice || force || monitoring != newAccess.monitoring
         if access != newAccess { access = newAccess }
         if mouse != found { mouse = found }
@@ -467,6 +470,7 @@ final class Controller: ObservableObject {
             if let found { finish = Finish.resolve(key: found.profile, variant: nil) }
             generation += 1
             busy = false
+            lastGesturePulse = nil
             pulses = PulseGate()
             automaticError = nil
             special.update(nil, SpecialPlan())
@@ -479,16 +483,15 @@ final class Controller: ObservableObject {
             dpi = nil
             status = ""
             recovery.reset()
-            wantsRestoreAfterRecovery = restoreDPI
             input.stop()
             if (changedDevice || force) && found != nil { maintenance.newDevice(at: now) }
         }
         synchronize(checkHotkeys: true)
-        if changed, found != nil, newAccess.monitoring { readDevice(restore: restoreDPI) }
+        if changed, found != nil, newAccess.monitoring { readDevice() }
         else if updateBattery, found != nil, newAccess.monitoring, dpi == nil, !busy {
             recovery.reset()
-            readDevice(restore: false, notify: false)
-        } else if restoreDPI { tryRestoreDPI() }
+            readDevice(notify: false)
+        } else if allowRetry { retryDeviceSync() }
         if changed || updateBattery {
             queueWheelSync()
             if pendingMagSpeed == nil { refreshMagSpeed() }
@@ -497,11 +500,11 @@ final class Controller: ObservableObject {
         armTimer()
     }
 
-    private func tryRestoreDPI() {
+    private func retryDeviceSync() {
         guard let deadline = recovery.due, deadline <= now, !busy else { return }
         guard monitoring, mouse != nil else { recovery.reset(); return }
         recovery.started()
-        readDevice(restore: wantsRestoreAfterRecovery, notify: false)
+        readDevice(notify: false)
     }
 
     private func probePermissions(force: Bool) -> PermissionAccess {
@@ -595,11 +598,11 @@ final class Controller: ObservableObject {
         mouse.profile ?? "product.\(mouse.productID)"
     }
 
-    private func readDevice(restore: Bool, notify: Bool = true) {
+    private func readDevice(notify: Bool = true) {
         guard let mouse else { return }
         let device = vibrationKey(for: mouse)
-        let target = restore ? settings.restorationDPI : nil
-        let targetIntensity = restore ? settings.savedVibration(for: device) : nil
+        let target = settings.pendingDPI ?? settings.restorationDPI
+        let targetIntensity = settings.pendingStrength ?? settings.savedVibration(for: device)
         execute({ link -> (Int, [UInt8]?, UInt8?, UInt8?, Bool) in
             let current = try link.dpi()
             if let target, current != target { try link.apply(target) }
@@ -614,32 +617,40 @@ final class Controller: ObservableObject {
             let verified = targetIntensity == nil || intensity == targetIntensity
             return (target ?? current, supported, intensity, variant, verified)
         }) { value in
-            if value.4 { self.recovery.reset() }
-            else { self.recovery.failed(at: self.now, maxRetries: 3) }
             self.dpi = value.0
             self.waves = value.1
             self.strength = value.2
             // Import the existing physical value on first connection. Never
             // overwrite a saved preference when a write/readback failed.
-            if let intensity = value.2, self.settings.savedVibration(for: device) == nil {
-                self.settings.saveVibration(intensity, for: device)
+            var confirmed = self.settings
+            confirmed.confirmDevice(dpi: value.0, strength: value.2, device: device)
+            if confirmed != self.settings { self.settings = confirmed }
+            else { self.synchronize() }
+            if value.4 { self.recovery.reset() }
+            else {
+                self.recovery.failed(at: self.now, maxRetries: 3)
+                self.status = "Мышь не подтвердила силу вибрации."
             }
-            self.synchronize()
             self.variant = value.3
             if let key = self.mouse?.profile, UserDefaults.standard.string(forKey:key) != nil {
                 self.finish.remember(key:key,variant:self.variant)
             } else { self.finish = Finish.resolve(key:self.mouse?.profile,variant:self.variant) }
             self.readinessLog.notice("Mouse HID ready: cursor read, vibration read \(value.2 != nil, privacy: .public), saved strength verified \(value.4, privacy: .public), input control \(self.trusted, privacy: .public), input monitoring \(self.monitoring, privacy: .public), shortcut posting \(self.posting, privacy: .public)")
-            if restore && notify { self.signal(.connected) }
+            if notify { self.signal(.connected) }
         } failure: {
-            self.wantsRestoreAfterRecovery = (target != nil && self.settings.restorationDPI != nil) || targetIntensity != nil
             // Early registry arrival can precede the device answering HID++.
             self.recovery.failed(at: self.now, maxRetries: target != nil ? nil : 3)
         }
     }
 
     func changeDPI(_ value: Int) {
-        guard monitoring, DPI.valid(value) else { return }
+        guard !busy, DPI.valid(value) else { return }
+        guard mouse != nil else {
+            settings.queueDPI(value)
+            status = "Сохранено до подключения"
+            return
+        }
+        guard monitoring else { return }
         recovery.reset()
         execute({ try $0.apply(value) }) { _ in
             self.dpi = value
@@ -650,7 +661,13 @@ final class Controller: ObservableObject {
     }
 
     func intensity(_ value: UInt8) {
-        guard value <= 100, let mouse else { return }
+        guard !busy, value <= 100 else { return }
+        guard let mouse else {
+            settings.queueStrength(value)
+            status = "Сохранено до подключения"
+            return
+        }
+        guard monitoring else { return }
         let device = vibrationKey(for: mouse)
         execute({ link in
             let index = try link.feature(0x19b0)

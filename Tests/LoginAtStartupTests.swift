@@ -12,6 +12,10 @@ import Carbon
         precondition(!LaunchMode.opensSettings(for: event, explicitBackground: false))
         precondition(LaunchMode.opensSettings(eventID: kAEReopenApplication,
                                               detail: keyAELaunchedAsLogInItem, explicitBackground: false))
-        print("Login launch policy: 5 checks passed")
+        let restore = NSAppleEventDescriptor(eventClass: kCoreEventClass, eventID: kAEOpenApplication,
+                                             targetDescriptor: nil, returnID: -1, transactionID: 0)
+        precondition(!LaunchMode.opensSettings(for: restore, explicitBackground: true))
+        precondition(!LaunchMode.opensSettings(for: event, explicitBackground: true))
+        print("Login launch policy: 7 checks passed")
     }
 }

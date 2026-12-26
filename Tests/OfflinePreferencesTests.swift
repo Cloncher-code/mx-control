@@ -11,6 +11,28 @@ enum OfflinePreferencesTests {
             b.removePersistentDomain(forName: suiteB)
         }
 
+        var edits = Settings()
+        edits.restoreDPI = false
+        edits.saveVibration(40, for: "old")
+        edits.queueDPI(1250)
+        edits.queueStrength(0)
+        edits.queueDPI(8123)
+        edits.queueStrength(101)
+        a.set(try JSONEncoder().encode(edits), forKey: Settings.key)
+        var restored = try JSONDecoder().decode(Settings.self, from: UserDefaults(suiteName: suiteA)!.data(forKey: Settings.key)!)
+        precondition(restored == edits && b.data(forKey: Settings.key) == nil)
+        restored.confirmDevice(dpi: 1000, strength: 60, device: "new")
+        precondition(restored.pendingDPI == 1250 && restored.pendingStrength == 0)
+        restored.confirmDevice(dpi: 1250, strength: nil, device: "new")
+        precondition(restored.pendingDPI == nil && restored.pendingStrength == 0)
+        precondition(restored.targetDPI == 1250 && restored.restorationDPI == nil)
+        restored.confirmDevice(dpi: 1250, strength: 0, device: "new")
+        precondition(restored.savedVibration(for: "new") == 0 && restored.pendingStrength == nil)
+        precondition(restored.savedVibration(for: "old") == 40)
+        AppPreferencesReset.apply(a)
+        precondition(a.data(forKey: Settings.key) == nil)
+        print("PASS offline DPI and strength: restart, partial verification, zero, opt-out, reset and account isolation")
+
         let plan = PendingMagSpeed(mode: .automatic, threshold: 26, force: 63)
         precondition(plan.valid)
         PendingMagSpeed.save(plan, a)

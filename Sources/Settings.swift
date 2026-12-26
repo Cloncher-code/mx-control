@@ -146,7 +146,7 @@ struct Settings: Codable, Equatable {
         case legacyButtons = "buttons"
         case extraButtons = "desktopActionExtras"
         case reverseY, reverseX, buzzSide, buzzMiddle, buzzX, buzzY, buzzConnect
-        case wave, targetDPI, speedY, speedX
+        case wave, targetDPI, speedY, speedX, queuedDPI, queuedStrength
     }
     var reverseY = false
     var reverseX = false
@@ -157,6 +157,29 @@ struct Settings: Codable, Equatable {
     var buzzConnect = false
     var wave: UInt8 = 3
     var targetDPI: Int?
+    // One explicit offline change survives until verified, even when
+    // automatic restoration on subsequent connections is disabled.
+    private var queuedDPI: Int?
+    private var queuedStrength: UInt8?
+    var pendingDPI: Int? { queuedDPI.flatMap { DPI.valid($0) ? $0 : nil } }
+    var pendingStrength: UInt8? { queuedStrength.flatMap { $0 <= 100 ? $0 : nil } }
+
+    mutating func queueDPI(_ value: Int) {
+        guard DPI.valid(value) else { return }
+        queuedDPI = value
+    }
+    mutating func queueStrength(_ value: UInt8) {
+        guard value <= 100 else { return }
+        queuedStrength = value
+    }
+    mutating func confirmDevice(dpi: Int, strength: UInt8?, device: String) {
+        if pendingDPI == dpi { rememberDPI(dpi) }
+        guard let strength, strength <= 100 else { return }
+        if let pendingStrength {
+            guard pendingStrength == strength else { return }
+        } else if savedVibration(for: device) != nil { return }
+        saveVibration(strength, for: device)
+    }
     var speedY = 1.0
     var speedX = 1.0
     func factor(horizontal: Bool) -> Double {
@@ -174,6 +197,7 @@ struct Settings: Codable, Equatable {
 
     mutating func saveVibration(_ value: UInt8, for device: String) {
         guard value <= 100 else { return }
+        queuedStrength = nil
         var values = deviceVibration ?? [:]
         values[device] = value
         deviceVibration = values
@@ -181,6 +205,7 @@ struct Settings: Codable, Equatable {
 
     mutating func rememberDPI(_ value: Int) {
         guard DPI.valid(value) else { return }
+        queuedDPI = nil
         targetDPI = value
         // Explicit opt-out remains binding; a new saved DPI is restored by default.
     }
